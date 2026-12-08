@@ -30,7 +30,7 @@ local:
     summarize: qwen3.5:9b
     summarise: qwen3.5:9b
     proofread: qwen3.5:9b
-    day_plan: qwen3.5:9b
+    day_plan: gemma4:26b
     writing_review: gemma4:26b
   models:
     # think: reasoning tokens cost real time at 11-17 tokens a second, so they are off or low.
