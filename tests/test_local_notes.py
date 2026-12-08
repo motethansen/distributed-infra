@@ -60,3 +60,8 @@ def test_missing_note_and_model_failure_are_reported(vault, monkeypatch, capsys)
     monkeypatch.setattr(ln.local_agent, "run", down)
     assert ln.main(["review", "000 Inbox/review", "--vault", str(vault)]) == 1
     assert "unreachable" in capsys.readouterr().err
+
+
+def test_sort_reads_an_array_without_its_closing_bracket():
+    answer = '[{"folder": "Tasks", "tags": ["errands"]}, {"folder": "Recipes", "tags": []}'
+    assert ln.parse_sort(answer, ["Tasks", "Recipes"], 3) == [("Tasks", "#errands"), ("Recipes", ""), ("?", "")]

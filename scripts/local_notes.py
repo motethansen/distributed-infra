@@ -79,16 +79,27 @@ def sort_prompt(folders: list[str], batch: list[tuple[str, str]]) -> str:
             + "\n".join(wrap(name, text[:SORT_PREVIEW_CHARS]) for name, text in batch))
 
 
+def json_objects(text: str) -> list[dict]:
+    """Every JSON object in a reply, in order. Small models drop the closing bracket of an array
+    (seen with qwen3.5:9b), so the array as a whole cannot be relied on."""
+    decoder, found, i = json.JSONDecoder(strict=False), [], 0
+    while (i := text.find("{", i)) >= 0:
+        try:
+            obj, end = decoder.raw_decode(text, i)
+        except json.JSONDecodeError:
+            i += 1
+            continue
+        found.append(obj)
+        i = end
+    return found
+
+
 def parse_sort(answer: str, folders: list[str], count: int) -> list[tuple[str, str]]:
     """(folder, tags) per note. A folder that is not in the list, or a missing row, shows as "?"."""
-    m = re.search(r"\[.*\]", answer or "", re.DOTALL)
-    try:
-        rows = json.loads(m.group(0), strict=False) if m else []
-    except json.JSONDecodeError:
-        rows = []
+    rows = json_objects(answer or "")
     out = []
     for i in range(count):
-        row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
+        row = rows[i] if i < len(rows) else {}
         folder = str(row.get("folder", ""))
         tags = row.get("tags") if isinstance(row.get("tags"), list) else []
         out.append((folder if folder in folders else "?",
