@@ -340,7 +340,7 @@ def build_server():
     logging.getLogger("httpx").setLevel(logging.WARNING)
     mcp = FastMCP("fleet", log_level="WARNING", instructions=(
         "Access to Michael's distributed agent fleet (mac-mini, thinkpad and pop-os workers). "
-        "fleet_ask runs a prompt on a fleet agent (Claude Code, Codex, Antigravity or DeepSeek); "
+        "fleet_ask runs a prompt on a fleet agent (Claude Code, Codex, Antigravity, DeepSeek or a local model); "
         "if that agent is out of usage the fleet switches to the next one automatically and the "
         "result says who answered. Use `conversation` to keep a multi-turn chat going across calls "
         "— and across harnesses. Long jobs return a task_id: poll with fleet_result."))
@@ -354,7 +354,7 @@ def build_server():
                         sprint: str | None = None, story: str | None = None) -> dict:
         """Run a prompt on a fleet agent and return its answer.
 
-        agent: claude | codex | agy | deepseek | content | social (omit to route by task_kind).
+        agent: claude | codex | agy | deepseek | local | content | social (omit to route by task_kind).\n              local = Ollama on pop-os: stays at home, text only (no files), slower; used by itself for\n              classify/extract/reformat/summarize and private text, and never falls back when named.
         task_kind: e.g. code, plan, reasoning, summarize, classify — picks the cheapest fit.
         sensitivity: "private" keeps the work off non-private providers (never DeepSeek).
         machine: pin a worker (mac-mini, thinkpad-x1, pop-os); default lets the queue choose.

@@ -14,10 +14,44 @@
 
 default_class: default
 
+# ── The local models (agents/local_agent.py) ──────────────────────────────────
+# Ollama on pop-os, tailnet only. Text only, one request at a time, 16k context. Picks below come from the
+# fit test of 2026-12-08 (docs/local-models.md); change a pick here when a new test says so.
+local:
+  url: http://pop-os:11434
+  host: pop-os
+  default_model: qwen3.5:9b
+  model_for:
+    classify: qwen3.5:9b
+    extract: qwen3.5:9b
+    reformat: qwen3.5:9b
+    tag: qwen3.5:9b
+    route: qwen3.5:9b
+    summarize: qwen3.5:9b
+    summarise: qwen3.5:9b
+    proofread: qwen3.5:9b
+    day_plan: gemma4:26b
+    writing_review: gemma4:26b
+  models:
+    # think: reasoning tokens cost real time at 11-17 tokens a second, so they are off or low.
+    qwen3.5:9b:  { think: false }
+    gpt-oss:20b: { think: low }
+    gemma4:26b:  { think: false }
+    qwen3.8:27b: { think: false }
+
+# ── What each agent is good at ────────────────────────────────────────────────
+# Shown to planners (worker/handlers/plan.py). The routing classes below are what picks an agent.
+strengths:
+  claude:   { edits_files: true,  best_for: "coding, refactoring, planning and code review that needs the repository" }
+  agy:      { edits_files: true,  best_for: "long documents and broad research; also edits files; tests from acceptance criteria" }
+  codex:    { edits_files: false, best_for: "independent second opinion on a change or answer (read-only here)" }
+  deepseek: { edits_files: false, best_for: "cheap reasoning and bulk drafting of non-sensitive text" }
+  local:    { edits_files: false, best_for: "sorting, extracting, reformatting, summarising and private text; no files, short inputs" }
+
 classes:
-  # privacy: email / finance / calendar / personal — Claude cloud only for now;
-  # routes to the local model once #7 (dedicated LLM machine) lands.
-  privacy:    { agent: claude,   model: sonnet }
+  # privacy: email / finance / calendar / personal — the local model on pop-os, so the text stays at home.
+  # Claude takes over when pop-os is off, the prompt is too long, or the task works in a directory.
+  privacy:    { agent: local }
   # coding (WRITES files) / planning — quality matters, use Sonnet.
   coding:     { agent: claude,   model: sonnet }
   planning:   { agent: claude,   model: sonnet }
@@ -33,9 +67,9 @@ classes:
   # cheap reasoning / bulk summarization — DeepSeek (non-sensitive only).
   reasoning:  { agent: deepseek, model: deepseek-reasoner }
   bulk:       { agent: deepseek, model: deepseek-chat }
-  # mechanical: classify / route / reformat / extract — cheap cloud (Haiku);
-  # local once #7 lands.
-  mechanical: { agent: claude,   model: haiku }
+  # summary / mechanical (classify, route, reformat, extract) — local first; cloud when it cannot.
+  summary:    { agent: local }
+  mechanical: { agent: local }
   # fallback when nothing else matches.
   default:    { agent: claude,   model: sonnet }
 
@@ -64,8 +98,8 @@ task_kinds:
   long_context: research
   docs: research
   bulk: bulk
-  summarize: bulk
-  summarise: bulk
+  summarize: summary
+  summarise: summary
   draft: bulk
   brainstorm: bulk
   classify: mechanical
@@ -73,7 +107,13 @@ task_kinds:
   reformat: mechanical
   extract: mechanical
   tag: mechanical
+  sort: mechanical
   mechanical: mechanical
+  # personal writing and notes: private by nature, so they take the privacy class
+  proofread: privacy
+  writing_review: privacy
+  notes: privacy
+  day_plan: privacy
   # privacy-class kinds (also force-triggered by sensitivity)
   email: privacy
   finance: privacy
@@ -102,7 +142,8 @@ privacy_fallback: { agent: claude, model: sonnet }
 # is never used for privacy-class work even if listed. Disable per task with
 # payload `failover: false`. A pinned agent with no task_kind uses `default`.
 fallbacks:
-  privacy:    [ { agent: codex }, { agent: agy } ]
+  privacy:    [ { agent: claude, model: sonnet }, { agent: codex }, { agent: agy } ]
+  summary:    [ { agent: deepseek, model: deepseek-chat }, { agent: claude, model: haiku }, { agent: codex } ]
   # coding WRITES files: agy can (permissions bypassed like Claude), codex runs
   # read-only here, so it goes last — it would answer without making the change.
   coding:     [ { agent: agy }, { agent: codex } ]
@@ -112,5 +153,5 @@ fallbacks:
   research:   [ { agent: deepseek, model: deepseek-reasoner }, { agent: claude, model: sonnet }, { agent: codex } ]
   reasoning:  [ { agent: claude, model: sonnet }, { agent: codex }, { agent: agy } ]
   bulk:       [ { agent: claude, model: haiku }, { agent: codex }, { agent: agy } ]
-  mechanical: [ { agent: deepseek, model: deepseek-chat }, { agent: codex }, { agent: agy } ]
+  mechanical: [ { agent: claude, model: haiku }, { agent: deepseek, model: deepseek-chat }, { agent: codex }, { agent: agy } ]
   default:    [ { agent: codex }, { agent: agy }, { agent: deepseek, model: deepseek-chat } ]

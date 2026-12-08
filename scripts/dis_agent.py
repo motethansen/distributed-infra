@@ -60,9 +60,9 @@ from shared import scrum_flow as sf  # noqa: E402
 # What you type after /model -> (agent, role). Opus is only reachable through the capped product_owner role.
 MODELS = {
     "auto": (None, None), "claude": ("claude", None), "sonnet": ("claude", None), "codex": ("codex", None),
-    "agy": ("agy", None), "gemini": ("agy", None), "deepseek": ("deepseek", None), "opus": (None, "product_owner"),
+    "agy": ("agy", None), "gemini": ("agy", None), "deepseek": ("deepseek", None), "local": ("local", None), "opus": (None, "product_owner"),
 }
-HELP = """/model auto|claude|codex|agy|deepseek|opus   pick who answers (opus = the capped Product Owner role)
+HELP = """/model auto|claude|codex|agy|deepseek|local|opus   pick who answers (opus = the capped Product Owner role)
 /role <name>        answer as a Scrum role (scrum_master, dev_backend, reviewer, analyst ...); /role off
 /machine <name>     prefer a machine (mac-mini, thinkpad-x1, pop-os); /machine auto
 /project <name>     tag what you ask with a project (shows on the Scrum board); /project off

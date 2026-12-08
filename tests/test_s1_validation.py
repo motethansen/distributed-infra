@@ -55,7 +55,7 @@ async def _record_opus_spend(api, cost_usd: float):
 
 # ── Criterion 1 ──────────────────────────────────────────────────────────────
 # GET /llm-choices returns an ordered list of {id, label, kind: auto|agent|role, payload, note}.
-# The ids are auto, claude, codex, agy, deepseek, then one role:<name> per role in config/roles.yaml.
+# The ids are auto, claude, codex, agy, deepseek, local, then one role:<name> per role in config/roles.yaml.
 # Role entries are read from the file, not hard-coded, so adding a role to roles.yaml adds it with no code change.
 
 @pytest.mark.asyncio
@@ -68,7 +68,7 @@ async def test_ac1_llm_choices_order_schema_and_dynamic_roles(api, monkeypatch):
 
     pol = roles.load_policy()
     file_roles = list(pol["roles"].keys())
-    expected_prefix = ["auto", "claude", "codex", "agy", "deepseek"]
+    expected_prefix = ["auto", "claude", "codex", "agy", "deepseek", "local"]
     expected_ids = expected_prefix + [f"role:{r}" for r in file_roles]
     assert [c["id"] for c in choices] == expected_ids
 

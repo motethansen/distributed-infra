@@ -223,7 +223,7 @@ def test_privacy_guard_strips_non_private_fallbacks_even_if_listed(monkeypatch):
                                          privacy=[{"agent": "deepseek"}, {"agent": "codex"}]))
     monkeypatch.setattr(router, "_load_policy", lambda: policy)
     chain = [a for a, _ in router.route_chain(task_kind="finance")]
-    assert chain == ["claude", "codex"]
+    assert chain == ["local", "codex"]
 
 
 def test_s2_claude_limit_failover_sets_answered_by_answered_model_and_failover(monkeypatch):

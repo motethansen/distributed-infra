@@ -30,6 +30,8 @@ STATIC_CHOICES: list[dict[str, Any]] = [
     _choice("agy", "Agy", "agent", _payload(agent="agy"), "Agy agent."),
     _choice("deepseek", "DeepSeek", "agent", _payload(agent="deepseek"),
             "Rerouted to claude/sonnet for unlisted projects or secret-looking prompts."),
+    _choice("local", "Local (pop-os)", "agent", _payload(agent="local"),
+            "Stays at home. Text only: sort, extract, summarise, private text. No file access, slower."),
 ]
 
 

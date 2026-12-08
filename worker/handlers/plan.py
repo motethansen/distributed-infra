@@ -54,6 +54,7 @@ def _extract_json(text: str) -> dict | None:
 
 async def _plan_steps(goal: str, max_steps: int) -> list[dict]:
     """PLANNER — decompose the goal into ordered steps (routed to a planning model)."""
+    from agents.router import strengths
     from agents.runner import run_agent
     prompt = (
         "You are a planning agent. Decompose the GOAL into an ordered list of concrete "
@@ -61,7 +62,9 @@ async def _plan_steps(goal: str, max_steps: int) -> list[dict]:
         "steps see files created by earlier ones). Return STRICT JSON only, no prose:\n"
         '{"steps": [{"description": "<imperative step>", "agent": "claude", "validate": false}]}\n'
         f"- At most {max_steps} steps. Keep each step self-contained and concrete.\n"
-        "- agent: \"claude\" for coding/writing, \"deepseek\" for pure reasoning.\n"
+        "- agent: pick by strength (steps that change files need an agent from this list):\n"
+        f"{strengths(edits_files=True)}\n"
+        "  and \"deepseek\" only for pure reasoning with no files.\n"
         "- validate: true ONLY for the step that produces the final deliverable.\n\n"
         f"GOAL: {goal}"
     )

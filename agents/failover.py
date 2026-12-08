@@ -56,9 +56,13 @@ _TEXT_ONLY_RE = re.compile(r"printed a tool call as text", re.IGNORECASE)
 def classify(error: str | None, agent: str | None = None, failure_kind: str | None = None) -> str | None:
     """Return 'limit', 'unavailable', 'text_only', or None (= do not fail over).
 
-    'text_only' applies to DeepSeek only: its structured `failure_kind`, or (fallback) its error wording.
+    'text_only' applies to the API-only agents (DeepSeek, local): the structured `failure_kind`, or
+    (DeepSeek fallback) its error wording. The local model never ran anything, so every one of its
+    failures (too_long, empty, truncated, unavailable) may be handed on.
     """
     text = error or ""
+    if agent == "local":
+        return failure_kind or "unavailable"
     if agent == "deepseek" and (failure_kind == "text_only" or _TEXT_ONLY_RE.search(text)):
         return "text_only"
     if _LIMIT_RE.search(text):

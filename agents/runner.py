@@ -34,12 +34,14 @@ def _load_agents() -> None:
     from agents.deepseek_agent import run as deepseek_run
     from agents.content_agent import run as content_run
     from agents.social_agent import run as social_run
+    from agents.local_agent import run as local_run
     AGENTS["claude"] = claude_run
     AGENTS["agy"] = agy_run
     AGENTS["codex"] = codex_run
     AGENTS["deepseek"] = deepseek_run
     AGENTS["content"] = content_run
     AGENTS["social"] = social_run
+    AGENTS["local"] = local_run
 
 
 # Agents that support multi-turn conversation resume (caller-supplied session id).
@@ -165,6 +167,12 @@ async def run_agent(agent: str | None = None, prompt: str = "", model: str | Non
         else:
             chain = [(agent.strip().lower(), (model or "").strip().lower())]
             chain += [c for c in route_chain(agent=agent)[1:] if c[0] != chain[0][0]]
+    # The local model cannot read files: a routed task with a working directory skips it. Pinned by name it runs
+    # as asked, and a pinned local never fails over, so what the caller meant to keep at home stays at home.
+    if (agent or "").strip().lower() == "local":
+        chain = chain[:1]
+    elif cwd:
+        chain = [c for c in chain if c[0] != "local"]
     if exclude:
         chain = chain[:1] + [c for c in chain[1:] if c[0] not in exclude]
     if not failover:
@@ -270,7 +278,7 @@ async def _smoke_test() -> None:
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Distributed infra agent runner")
-    parser.add_argument("--agent", choices=["claude", "agy", "codex", "deepseek", "content", "social"])
+    parser.add_argument("--agent", choices=["claude", "agy", "codex", "deepseek", "local", "content", "social"])
     parser.add_argument("--prompt", default="")
     parser.add_argument("--model", default=None)
     parser.add_argument("--task-kind", default=None, help="Route by kind (e.g. code, reasoning, classify)")
