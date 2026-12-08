@@ -54,6 +54,29 @@ def _load_policy() -> dict:
     return merged
 
 
+def local_settings() -> dict:
+    """The `local` section of routing.yaml: server, default model, model per task kind, per-model options."""
+    s = _load_policy().get("local")
+    return s if isinstance(s, dict) else {}
+
+
+def local_model_for(task_kind: str | None) -> str:
+    s = local_settings()
+    by_kind = s.get("model_for") or {}
+    return str(by_kind.get((task_kind or "").strip().lower()) or s.get("default_model") or "")
+
+
+def strengths(edits_files: bool | None = None) -> str:
+    """One line per agent from the `strengths` section, for planner prompts. `edits_files=True` keeps only
+    the agents that can change files."""
+    lines = []
+    for name, spec in (_load_policy().get("strengths") or {}).items():
+        if edits_files is not None and bool(spec.get("edits_files")) is not edits_files:
+            continue
+        lines.append(f"- {name}: {spec.get('best_for', '')}")
+    return "\n".join(lines)
+
+
 def route(task_kind: str | None = None, sensitivity: str | None = None,
           agent: str | None = None, model: str | None = None) -> tuple[str, str]:
     """Return (agent, model).
@@ -106,6 +129,9 @@ def route(task_kind: str | None = None, sensitivity: str | None = None,
         chosen_agent = rerouted
         chosen_model = (fallback.get("model", "sonnet") or "").strip().lower()
 
+    if chosen_agent == "local" and not chosen_model:
+        chosen_model = local_model_for(task_kind)
+
     return chosen_agent, chosen_model
 
 
@@ -120,6 +146,8 @@ def route_chain(task_kind: str | None = None, sensitivity: str | None = None,
     every candidate, so sensitive work never fails over to a non-private provider.
     """
     first = route(task_kind=task_kind, sensitivity=sensitivity, agent=agent, model=model)
+    if (agent or "").strip().lower() == "local":
+        return [first]            # asked for by name: stays on the home network, no cloud fallback
     p = _load_policy()
     kinds = p.get("task_kinds", {})
     sensitive_values = set(p.get("sensitive_values", []))

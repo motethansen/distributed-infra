@@ -239,8 +239,8 @@ def test_agents_are_spread_across_task_kinds():
     first = {k: route_chain(task_kind=k)[0][0] for k in
              ("code", "review", "verify", "research", "draft", "analyze", "plan", "classify")}
     assert first == {"code": "claude", "review": "claude", "verify": "codex", "research": "agy",
-                     "draft": "deepseek", "analyze": "deepseek", "plan": "claude", "classify": "claude"}
-    assert {"claude", "codex", "agy", "deepseek"} <= set(first.values())
+                     "draft": "deepseek", "analyze": "deepseek", "plan": "claude", "classify": "local"}
+    assert {"claude", "codex", "agy", "deepseek", "local"} <= set(first.values())
 
 
 def test_coding_falls_to_a_write_capable_agent_before_read_only_codex():

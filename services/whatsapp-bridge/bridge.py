@@ -109,7 +109,7 @@ _REPLY_PREFIXES = (
 
 # `agent <llm> <prompt>` launcher (BLI-050). Maps the user-facing LLM keyword to a
 # backend agent in the worker's runner (agents/runner.py AGENTS:
-# claude, agy, codex, deepseek, content, social). Aliases let the user type
+# claude, agy, codex, deepseek, local, content, social). Aliases let the user type
 # natural names. If the chosen agent is unavailable (usage limit etc.) the worker
 # fails over to the next agent in config/routing.yaml — see agents/failover.py.
 _AGENT_ALIASES = {
@@ -121,6 +121,7 @@ _AGENT_ALIASES = {
     "codex":        "codex",    # OpenAI Codex CLI
     "gpt":          "codex",
     "deepseek":     "deepseek", # DeepSeek API (one-shot; never used for private work)
+    "local":        "local",    # Ollama on pop-os (text only; stays on the home network)
     "content":      "content",  # long-form content agent
     "social":       "social",   # social-post agent
 }
@@ -577,7 +578,7 @@ def _parse(text: str) -> tuple[str, dict]:
     if re.match(r"^/?run\s+", t, re.IGNORECASE):
         body  = re.sub(r"^/?run\s+", "", t, flags=re.IGNORECASE)
         parts = body.split(None, 1)
-        if len(parts) == 2 and parts[0].lower() in ("claude", "agy", "codex", "deepseek", "content", "social"):
+        if len(parts) == 2 and parts[0].lower() in ("claude", "agy", "codex", "deepseek", "local", "content", "social"):
             return "run", {"agent": parts[0].lower(), "prompt": parts[1]}
         return "run", {"agent": "claude", "prompt": body}
 
@@ -1294,7 +1295,7 @@ async def webhook(request: Request):
             "    task types: agent_run, write_article, write_post, code_review,\n"
             "                run_script, git_pull, ios_build, android_build,\n"
             "                npm_build, test_run, lint, assistant_run\n"
-            "    agents: claude, agy, codex, deepseek, content, social\n"
+            "    agents: claude, agy, codex, deepseek, local, content, social\n"
             "  assist <today|sync|status|plan [today|week]>  — AI assistant\n"
             "  weather [place]  — today's forecast (no place = last location)\n"
             "  set-location <place>  — remember a place for future weather lookups\n"
@@ -1354,6 +1355,7 @@ async def webhook(request: Request):
             "   • agy — Google Antigravity · one-shot\n"
             "   • codex (or gpt) — OpenAI Codex · one-shot\n"
             "   • deepseek — DeepSeek API · one-shot\n"
+            "   • local — model on your own PC · private, text only · one-shot\n"
             "   • content, social — writing agents\n"
             "  Usage limits: if the agent is out of usage, the next one takes over\n"
             "  (claude → codex → agy) and the reply says who answered.\n"

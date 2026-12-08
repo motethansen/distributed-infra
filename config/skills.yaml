@@ -54,6 +54,13 @@ skills:
     task_types: [agent_run]
     handler: worker/handlers/agent.py
 
+  local_llm:
+    description: "Local models (Ollama on pop-os, tailnet only) — sort/extract/summarise and private text; text only"
+    category: ai-agent
+    check: "curl -sf -m 5 http://pop-os:11434/api/tags >/dev/null"
+    task_types: [agent_run]
+    handler: worker/handlers/agent_run.py
+
   content:
     description: "Content agent — long-form writing (Claude, failing over to Codex/Antigravity)"
     category: ai-agent

@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from agents import roles
 from shared.models import TaskType
 
-IDS = ["auto", "claude", "codex", "agy", "deepseek"]
+IDS = ["auto", "claude", "codex", "agy", "deepseek", "local"]
 ROLE_NAMES = ["product_owner", "scrum_master", "analyst", "dev_frontend", "dev_backend", "integrator", "tester", "reviewer"]
 
 
