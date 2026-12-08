@@ -339,7 +339,7 @@ def build_server():
     import logging
     logging.getLogger("httpx").setLevel(logging.WARNING)
     mcp = FastMCP("fleet", log_level="WARNING", instructions=(
-        "Access to Michael's distributed agent fleet (mac-mini + thinkpad workers). "
+        "Access to Michael's distributed agent fleet (mac-mini, thinkpad and pop-os workers). "
         "fleet_ask runs a prompt on a fleet agent (Claude Code, Codex, Antigravity or DeepSeek); "
         "if that agent is out of usage the fleet switches to the next one automatically and the "
         "result says who answered. Use `conversation` to keep a multi-turn chat going across calls "
@@ -357,7 +357,7 @@ def build_server():
         agent: claude | codex | agy | deepseek | content | social (omit to route by task_kind).
         task_kind: e.g. code, plan, reasoning, summarize, classify — picks the cheapest fit.
         sensitivity: "private" keeps the work off non-private providers (never DeepSeek).
-        machine: pin a worker (mac-mini, thinkpad-x1); default lets the queue choose.
+        machine: pin a worker (mac-mini, thinkpad-x1, pop-os); default lets the queue choose.
         cwd: working directory ON THE WORKER (e.g. ~/Projects/<repo>), not this machine.
         conversation: a name to continue a multi-turn chat (history kept on this machine).
         wait_seconds: how long to wait (max 110); if still running you get a task_id.
