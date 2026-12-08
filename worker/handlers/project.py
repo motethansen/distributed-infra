@@ -35,6 +35,7 @@ _REGISTRY = Path(__file__).parent.parent.parent / "config" / "projects.yaml"
 
 _MACHINE_ALIASES = {
     "thinkpad": "thinkpad-x1", "thinkpad-x1": "thinkpad-x1", "linux": "thinkpad-x1",
+    "pop-os": "pop-os", "popos": "pop-os",
     "mini": "mac-mini", "macmini": "mac-mini", "mac-mini": "mac-mini",
     "macbook": "macbook-pro", "mbp": "macbook-pro", "macbook-pro": "macbook-pro",
 }

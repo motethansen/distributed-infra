@@ -35,7 +35,7 @@ def test_show_names_who_answered_and_who_was_skipped():
 
 def test_every_role_and_machine_the_cli_offers_exists_in_the_shipped_config():
     cfg = da.projects_cfg()
-    assert set(cfg["machines"]) == {"mac-mini", "thinkpad-x1"}                         # the MacBook is never assigned work
+    assert set(cfg["machines"]) == {"mac-mini", "thinkpad-x1", "pop-os"}               # the MacBook is never assigned work
     for name, p in cfg["projects"].items():
         assert p["repo"].startswith(("git@", "https://")) and p["dir"], name
     assert "urbanlife" in cfg["projects"] and {"product_owner", "reviewer"} <= set(sc.role_hints())

@@ -38,6 +38,17 @@ def _find_node() -> str | None:
     return None
 
 
+def _is_node_script(path: str) -> bool:
+    """npm installs codex as a Node script; the standalone installer ships a native binary,
+    which node cannot run (pop-os: "SyntaxError: Invalid or unexpected token")."""
+    try:
+        with open(path, "rb") as f:
+            head = f.readline(200)
+    except OSError:
+        return False
+    return os.path.realpath(path).endswith((".js", ".mjs", ".cjs")) or (head.startswith(b"#!") and b"node" in head)
+
+
 def _find_cli() -> str | None:
     # User installs first: a service's PATH is minimal and can resolve a stale system
     # copy (thinkpad's worker ran /usr/bin/codex 0.57, which picks a model ChatGPT
@@ -72,9 +83,9 @@ async def run(prompt: str, model: str = "", cwd: str | None = None, timeout: int
     # codex runs best from inside a git repo; default to this repo's root.
     repo_root = os.path.expanduser(cwd) if cwd else os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
-    # codex is a Node.js script; find node explicitly so it works in subprocess
+    # An npm-installed codex is a Node.js script; find node explicitly so it works in subprocess
     # environments where PATH may not include the node directory.
-    node = _find_node()
+    node = _find_node() if _is_node_script(cli) else None
     cmd = [node, cli] if node else [cli]
 
     chosen_model = model or DEFAULT_MODEL

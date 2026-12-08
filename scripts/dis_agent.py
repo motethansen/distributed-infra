@@ -64,7 +64,7 @@ MODELS = {
 }
 HELP = """/model auto|claude|codex|agy|deepseek|opus   pick who answers (opus = the capped Product Owner role)
 /role <name>        answer as a Scrum role (scrum_master, dev_backend, reviewer, analyst ...); /role off
-/machine <name>     prefer a machine (mac-mini, thinkpad-x1); /machine auto
+/machine <name>     prefer a machine (mac-mini, thinkpad-x1, pop-os); /machine auto
 /project <name>     tag what you ask with a project (shows on the Scrum board); /project off
 /new                forget this conversation          /who   show current settings
 /help               this text                          /quit  leave"""

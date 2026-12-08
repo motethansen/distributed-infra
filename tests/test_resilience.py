@@ -219,6 +219,19 @@ def test_codex_prefers_user_install_over_system_binary(monkeypatch, tmp_path):
     assert codex_agent._find_cli() == str(user / "codex")
 
 
+def test_codex_native_binary_is_not_run_through_node(tmp_path):
+    from agents import codex_agent
+    native = tmp_path / "codex"
+    native.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 32)
+    npm = tmp_path / "codex.js"
+    npm.write_text("#!/usr/bin/env node\n")
+    link = tmp_path / "codex-link"
+    link.symlink_to(npm)
+    assert not codex_agent._is_node_script(str(native))
+    assert codex_agent._is_node_script(str(npm))
+    assert codex_agent._is_node_script(str(link))
+
+
 # ── routing ──────────────────────────────────────────────────────────────────
 
 def test_agents_are_spread_across_task_kinds():
