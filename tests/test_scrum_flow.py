@@ -899,3 +899,24 @@ def test_deepseek_answer_over_the_cutoff_is_refused_not_truncated():
         _run(q, [_t("t1", "dev_backend")])
     with pytest.raises(sf.PlanError, match="t1"):
         sf.integrate_prompt(STORY, [({"key": "t1", "title": "T"}, "FILE: a\n" + "x" * 12000)])
+
+
+def test_fleetclient_get_retries_a_transient_404():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(404, json={"detail": "Task not found"})
+        return httpx.Response(200, json={"id": "t", "status": "done"})
+
+    c = sf.FleetClient(["http://a:1"], "k", transport=httpx.MockTransport(handler))
+    assert c.get("t", sleep=lambda _s: None)["status"] == "done"
+    assert calls["n"] == 3
+
+
+def test_fleetclient_get_gives_up_on_a_persistent_404():
+    c = sf.FleetClient(["http://a:1"], "k", transport=httpx.MockTransport(
+        lambda request: httpx.Response(404, json={"detail": "Task not found"})))
+    with pytest.raises(sf.PlanError, match="404"):
+        c.get("t", retries=2, sleep=lambda _s: None)
