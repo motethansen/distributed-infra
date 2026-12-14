@@ -303,8 +303,19 @@ class FleetClient:
     def queue(self, payload: dict, notes: str) -> dict:
         return self._call("POST", "/tasks", json={"type": "agent_run", "payload": payload, "notes": notes[:80]})
 
-    def get(self, task_id: str) -> dict:
-        return self._call("GET", f"/tasks/{task_id}")
+    def get(self, task_id: str, retries: int = 6, delay: float = 5,
+            sleep: Callable[[float], None] = time.sleep) -> dict:
+        """Read a task. A just-queued task can briefly 404 (an orchestrator answering from a node
+        that has not caught up, e.g. around a rqlite leader change, seen 2026-12-14), so a 404 is
+        retried for ~30s before it is believed."""
+        for attempt in range(retries + 1):
+            try:
+                return self._call("GET", f"/tasks/{task_id}")
+            except PlanError as e:
+                if "HTTP 404" not in str(e) or attempt == retries:
+                    raise
+                sleep(delay)
+        raise PlanError(f"GET /tasks/{task_id}: not found")  # unreachable
 
     def usage(self, group_by: str) -> dict:
         return self._call("GET", "/scrum/usage", params={"group_by": group_by})
