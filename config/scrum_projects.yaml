@@ -31,5 +31,7 @@ projects:
   molbot:            { repo: "git@github.com:motethansen/molbot.git",         dir: molbot,
                       note: "molbot rules, every agent: read CLAUDE.md first. Never work in the main clone: `git worktree add ~/wt-<story> -b <branch> origin/main` (or reuse ~/wt-<story> if it exists), so two stories on one machine never share a working tree. Never `git add -A`: name each path. Commit and push after each green step. Python 3.12; run tests with a venv in the worktree. Never merge, deploy, ssh to the droplet, touch the live database or Wasabi, or print `.env` values. No contact with moltbook.com or its mirrors (MB-015)" }
   academictool:      { repo: "git@github.com:motethansen/academictool.git", dir: academictool }
+  academictool-app:  { repo: "git@github.com:motethansen/academictool-app.git", dir: academictool-app,
+                       note: "Flutter 3.44.8 web PWA for AcademicTool students and teachers, developed on pop-os; no .github/workflows (CI is local); never touch the academictool web repo; read the repo README first." }
   vizneo:            { repo: "git@gitlab.com:vizneo/vizneowebsite.git", dir: vizneowebsite, note: "GitLab, deployed as a Cloudflare Worker by hand; verify the remote before cloning" }
   urbanlife:         { repo: "git@github.com:motethansen/urbanlife_works.git",   dir: urbanlife_works, note: "isolated: separate repo, deployed by hand" }
