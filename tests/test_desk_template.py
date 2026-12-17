@@ -388,3 +388,32 @@ def test_a_bad_date_in_the_fields_is_a_finding_and_the_scan_goes_on(tmp_path, fi
     found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
     assert [(x.project, x.kind) for x in found if x.project == "demo"] == [("demo", "no_entry")]
     assert not [x for x in found if x.project == "second"]
+
+
+@pytest.mark.parametrize("yaml_text", ["- a\n- b\n", "projects: [1, 2]\n", "projects:\n  demo: 5\n", "defaults: 3\nprojects: {}\n",
+                                       "projects:\n  demo:\n    title: 123\n", "projects:\n  demo:\n    facts: 123\n", "projects:\n  demo:\n    facts: [1, 2]\n",
+                                       "projects: {a: [\n"])
+def test_a_malformed_fields_file_is_one_clear_error(tmp_path, yaml_text):
+    f = tmp_path / "p.yaml"
+    f.write_text(yaml_text)
+    with pytest.raises(dt.DeskError):
+        dt.load_fields(f)
+
+
+def test_a_malformed_scrum_projects_file_is_one_clear_error(tmp_path):
+    f = tmp_path / "s.yaml"
+    f.write_text("projects: [1]\n")
+    with pytest.raises(dt.DeskError, match="must be a mapping"):
+        dt.load_repos(f)
+
+
+def test_the_command_reports_a_bad_date_and_a_bad_fields_file_without_a_traceback(tmp_path, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as ex:
+        desk_gen.main(["--check", "--desks-root", str(tmp_path), "--today", "tomorrow"])
+    assert ex.value.code == 2 and "not a date" in capsys.readouterr().err
+
+    def broken(*a, **k):
+        raise dt.DeskError("projects must be a mapping, not int")
+    monkeypatch.setattr(dt, "load_repos", broken)
+    with pytest.raises(SystemExit, match="must be a mapping"):
+        desk_gen.main(["--check", "--desks-root", str(tmp_path)])

@@ -23,6 +23,13 @@ sys.path.insert(0, str(ROOT))
 from shared import desk_template as dt  # noqa: E402
 
 
+def _date(v: str):
+    try:
+        return dt.date.fromisoformat(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{v}' is not a date (use YYYY-MM-DD)")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group()
@@ -33,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vantage", default=os.environ.get("VANTAGE_URL"), help="the Vantage Scrum page address to write into the desks")
     ap.add_argument("--facts-root", default=os.environ.get("DESK_FACTS_ROOT"),
                     help="where the private <project>/desk-facts.md files are (default: <desks root>/vizneoprojects)")
-    ap.add_argument("--today", help="YYYY-MM-DD: the day to measure 'not reviewed for 60 days' from (default: today)")
+    ap.add_argument("--today", type=_date, help="YYYY-MM-DD: the day to measure 'not reviewed for 60 days' from (default: today)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     root = Path(a.desks_root).expanduser() if a.desks_root else ROOT.parent
@@ -48,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             for n in names:
                 print(f"{dt.desk_folder_name(n, fields):<32} {dt.write(root, n, fields=fields, vantage=a.vantage, facts_root=facts_root)}")
             return 0
-        found = dt.check(root, vantage=a.vantage, facts_root=facts_root, today=dt.date.fromisoformat(a.today) if a.today else None)
+        found = dt.check(root, vantage=a.vantage, facts_root=facts_root, today=a.today)
     except dt.DeskError as e:
         sys.exit(str(e))
     if a.json:

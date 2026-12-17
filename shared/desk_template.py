@@ -54,18 +54,38 @@ class Finding:
 
 # ── fields ───────────────────────────────────────────────────────────────────
 
+_TEXT_FIELDS = ("title", "source_folder", "stripe_app", "folder")
+
+
+def _mapping(v, what: str) -> dict:
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise DeskError(f"{what} must be a mapping, not {type(v).__name__}")
+    return v
+
+
 def load_fields(path: Path = FIELDS) -> dict:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    defaults, projects = data.get("defaults") or {}, data.get("projects") or {}
+    try:
+        data = _mapping(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
+    except (OSError, yaml.YAMLError) as e:
+        raise DeskError(f"cannot read {path.name}: {type(e).__name__}") from e
+    defaults, projects = _mapping(data.get("defaults"), "defaults"), _mapping(data.get("projects"), "projects")
     out = {}
     for name, f in projects.items():
         if not _PROJECT.match(str(name)):
             raise DeskError(f"'{name}' is not a valid project name in {path.name}")
-        f = dict(f or {})
+        f = dict(_mapping(f, f"projects.{name}"))
         if f.get("desk") == "none":
             out[name] = {"desk": "none"}
             continue
         merged = {**defaults, **f}
+        for key in _TEXT_FIELDS:
+            if merged.get(key) is not None and not isinstance(merged[key], str):
+                raise DeskError(f"{name}: '{key}' must be text")
+        facts = merged.get("facts")
+        if facts is not None and not (isinstance(facts, list) and all(isinstance(x, str) for x in facts)):
+            raise DeskError(f"{name}: 'facts' must be a list of text lines")
         if merged.get("folder") and not _FOLDER.match(str(merged["folder"])):
             raise DeskError(f"{name}: folder '{merged['folder']}' must be scrum-desk or scrum-desk-<name> (no path)")
         out[name] = merged
@@ -73,8 +93,11 @@ def load_fields(path: Path = FIELDS) -> dict:
 
 
 def load_repos(path: Path = SCRUM_PROJECTS) -> dict[str, str]:
-    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return {n: (p or {}).get("repo", "") for n, p in (cfg.get("projects") or {}).items()}
+    try:
+        cfg = _mapping(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
+        return {n: str(_mapping(p, f"projects.{n}").get("repo") or "") for n, p in _mapping(cfg.get("projects"), "projects").items()}
+    except (OSError, yaml.YAMLError) as e:
+        raise DeskError(f"cannot read {path.name}: {type(e).__name__}") from e
 
 
 def private_facts(project: str, facts_root: Path | None) -> list[str]:
