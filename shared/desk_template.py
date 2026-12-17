@@ -1,0 +1,207 @@
+"""The scrum desks' CLAUDE.md files, generated from ONE template plus per-project fields, and a check that flags a desk that has drifted.
+
+Why: every project desk used to be a hand-made copy of the main desk ("copied from the main desk"). The copies went stale one by one (a Stripe rule that was
+no longer true for one product, a merge rule the owner had since relaxed, "written 2026-11-14" paragraphs). Now:
+
+  config/desk/CLAUDE.template.md   the text every desk shares, with {{placeholders}}
+  config/desk/projects.yaml        the per-project fields (stable facts only; PUBLIC repo: no secrets, IPs or host names)
+  config/scrum_projects.yaml       the repo URL of each project (already tracked)
+
+`render(project)` gives the file a desk must contain. `check()` compares every desk folder with it and also reports a desk folder nobody owns,
+a project with no desk entry, and fields nobody has reviewed for a while. Nothing here writes outside the desks root, and `write()` keeps the old file as CLAUDE.md.previous.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "config" / "desk" / "CLAUDE.template.md"
+FIELDS = ROOT / "config" / "desk" / "projects.yaml"
+SCRUM_PROJECTS = ROOT / "config" / "scrum_projects.yaml"
+STALE_AFTER_DAYS = 60
+NO_VANTAGE_URL = "the Scrum page of Vantage on the mac-mini (ask the owner for its address; it is not written in this public repo)"
+
+_PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
+
+
+class DeskError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Finding:
+    project: str
+    kind: str          # missing | drifted | stale_fields | orphan_desk | no_entry
+    detail: str
+
+    def line(self) -> str:
+        return f"{self.kind:<13} {self.project}: {self.detail}"
+
+
+# ── fields ───────────────────────────────────────────────────────────────────
+
+def load_fields(path: Path = FIELDS) -> dict:
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    defaults, projects = data.get("defaults") or {}, data.get("projects") or {}
+    out = {}
+    for name, f in projects.items():
+        f = dict(f or {})
+        if f.get("desk") == "none":
+            out[name] = {"desk": "none"}
+            continue
+        merged = {**defaults, **f}
+        out[name] = merged
+    return out
+
+
+def load_repos(path: Path = SCRUM_PROJECTS) -> dict[str, str]:
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {n: (p or {}).get("repo", "") for n, p in (cfg.get("projects") or {}).items()}
+
+
+def desk_folder_name(project: str, fields: dict) -> str:
+    return fields[project].get("folder") or f"scrum-desk-{project}"
+
+
+def _day(v) -> date:
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    return date.fromisoformat(str(v))
+
+
+# ── the rules that depend on the project ─────────────────────────────────────
+
+def stripe_rule(f: dict) -> str:
+    app = f.get("stripe_app")
+    app_txt = f"`app` (`{app}`)" if app else "`app` (its value is not chosen yet: ask the owner before creating any Stripe object)"
+    kind = f.get("stripe", "shared")
+    standard = "See `vizneoprojects/_architecture/stripe-metadata-standard.md` and DI-084."
+    if kind == "own":
+        return (f"This product has its own Stripe account (the exception recorded in DI-084), so the estate account's rule about account-wide details does not apply to it. "
+                f"Every Stripe object must still carry {app_txt}, `env` and `product_type`; the `app` value is a permanent accounting key and is never renamed with a brand. {standard}")
+    if kind == "none":
+        return ("This project has no Stripe objects. If a story adds one, stop and ask the owner which account and `app` value to use; "
+                f"every Stripe object must carry `app`, `env` and `product_type`. {standard}")
+    return (f"One Stripe account (the VizNeo account) serves this product. Every Stripe object must carry {app_txt}, `env` and `product_type`; "
+            f"the `app` value is a permanent accounting key and is never renamed with a brand. {standard} "
+            "Stripe's support e-mail, public business name and receipt sender are account-wide: never change them for one product.")
+
+
+def merge_rule(f: dict) -> str:
+    if f.get("merge") == "standing":
+        since = f.get("merge_since")
+        if not since:
+            raise DeskError("merge: standing needs merge_since (the day the owner allowed it)")
+        return (f"Agents never merge or deploy on their own initiative. The owner has allowed merge and deploy for this project since {_day(since).isoformat()}, "
+                "only when CI is green and an independent review (a different agent from the author) has approved. "
+                "Production migrations still need the owner's explicit go. Outside that, merging and deploying are the owner's, on his explicit go.")
+    return "Agents never merge, deploy or run production migrations. They are the owner's, on his explicit go."
+
+
+# ── render ───────────────────────────────────────────────────────────────────
+
+def render(project: str, fields: dict | None = None, repos: dict | None = None, template: str | None = None, *, vantage: str | None = None) -> str:
+    fields = fields if fields is not None else load_fields()
+    repos = repos if repos is not None else load_repos()
+    if project not in fields or fields[project].get("desk") == "none":
+        raise DeskError(f"{project} has no desk entry in config/desk/projects.yaml")
+    f = fields[project]
+    for need in ("title", "source_folder", "reviewed"):
+        if not f.get(need):
+            raise DeskError(f"{project}: field '{need}' is missing in config/desk/projects.yaml")
+    if not repos.get(project):
+        raise DeskError(f"{project} has no repo in config/scrum_projects.yaml")
+    facts = "\n".join(f"- {x}" for x in (f.get("facts") or [])) or "- (none recorded)"
+    values = {"title": f["title"], "project": project, "repo": repos[project], "source_folder": f["source_folder"],
+              "reviewed": _day(f["reviewed"]).isoformat(), "facts": facts, "stripe_rule": stripe_rule(f), "merge_rule": merge_rule(f),
+              "vantage": (vantage or "").strip() or NO_VANTAGE_URL}
+    text = template if template is not None else TEMPLATE.read_text(encoding="utf-8")
+
+    def sub(m):
+        if m.group(1) not in values:
+            raise DeskError(f"the template uses {{{{{m.group(1)}}}}}, which has no value")
+        return values[m.group(1)]
+    out = _PLACEHOLDER.sub(sub, text)
+    if not out.endswith("\n"):
+        out += "\n"
+    return out
+
+
+# ── check and write ──────────────────────────────────────────────────────────
+
+def _first_differences(want: str, have: str, n: int = 4) -> str:
+    out = []
+    for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), "desk", "template", n=0, lineterm=""):
+        if ln.startswith(("---", "+++", "@@")):
+            continue
+        out.append(("desk has:      " if ln.startswith("-") else "template has:  ") + ln[1:][:110])
+        if len(out) >= n:
+            break
+    return "; ".join(out)
+
+
+def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = None, template: str | None = None,
+          today: date | None = None, vantage: str | None = None) -> list[Finding]:
+    fields = fields if fields is not None else load_fields()
+    repos = repos if repos is not None else load_repos()
+    today = today or date.today()
+    found: list[Finding] = []
+    owned = set()
+    for name, f in sorted(fields.items()):
+        if f.get("desk") == "none":
+            continue
+        folder = desk_folder_name(name, fields)
+        owned.add(folder)
+        path = desks_root / folder / "CLAUDE.md"
+        try:
+            want = render(name, fields, repos, template, vantage=vantage)
+        except DeskError as e:
+            found.append(Finding(name, "no_entry", str(e)))
+            continue
+        if not path.exists():
+            found.append(Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`"))
+        else:
+            have = path.read_text(encoding="utf-8")
+            if have != want:
+                changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))
+                found.append(Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {changed} lines; {_first_differences(want, have)}"))
+        age = (today - _day(f["reviewed"])).days
+        if age > STALE_AFTER_DAYS:
+            found.append(Finding(name, "stale_fields", f"its fields in config/desk/projects.yaml were last reviewed {f['reviewed']} ({age} days ago); read them against reality and update `reviewed`"))
+    # a project the fleet knows but the desk list does not
+    for name in sorted(repos):
+        if name not in fields:
+            found.append(Finding(name, "no_entry", "is in config/scrum_projects.yaml but has no entry in config/desk/projects.yaml (add one, or `desk: none`)"))
+    # a desk folder nobody owns
+    if desks_root.is_dir():
+        for d in sorted(desks_root.glob("scrum-desk*")):
+            if d.is_dir() and d.name not in owned:
+                found.append(Finding(d.name, "orphan_desk", "is a desk folder with no entry in config/desk/projects.yaml"))
+    return found
+
+
+def write(desks_root: Path, project: str, *, fields: dict | None = None, repos: dict | None = None, template: str | None = None,
+          vantage: str | None = None) -> str:
+    """Write the desk's CLAUDE.md. A different existing file is kept as CLAUDE.md.previous. Returns 'created', 'updated' or 'unchanged'."""
+    fields = fields if fields is not None else load_fields()
+    text = render(project, fields, repos, template, vantage=vantage)
+    folder = desks_root / desk_folder_name(project, fields)
+    path = folder / "CLAUDE.md"
+    if path.exists():
+        old = path.read_text(encoding="utf-8")
+        if old == text:
+            return "unchanged"
+        (folder / "CLAUDE.md.previous").write_text(old, encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
+        return "updated"
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return "created"
