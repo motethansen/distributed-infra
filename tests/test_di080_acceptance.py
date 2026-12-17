@@ -376,3 +376,151 @@ def test_ac6_fleet_unreachable_is_reported_not_read_as_nothing_stuck(monkeypatch
     da.cmd_review_queue(argparse.Namespace(project=None))
     assert "could not check the fleet" in capsys.readouterr().out
     assert scrum_next.add_stuck([], res, 6) == []          # `next` stays silent rather than suggesting anything
+
+
+# ---------------------------------------------------------------- built outside the fleet: a story that is still "planned"
+#
+#  BF1  `dis-agent accept --from-planned` closes a planned story, only with a merged PR (asked of GitHub) or evidence
+#  BF2  the evidence line says "built outside the fleet: ..."; blocked, cancelled, closed and in-review stories stay refused
+#  BF3  `dis-agent queue-story --built-pr URL` registers a request that is already built and closes it in ONE commit, after GitHub confirms the PR
+
+def _commits(work: Path) -> int:
+    return int(subprocess.run(["git", "-C", str(work), "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True).stdout)
+
+
+def _pushed(work: Path) -> bool:
+    head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["git", "-C", str(work), "rev-parse", "origin/main"], capture_output=True, text=True).stdout == head
+
+
+def test_bf1_accept_closes_a_planned_story_with_a_merged_pr(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR, "--yes")
+    r = row(repo)
+    assert "✅ done" in r and "built outside the fleet: " + PR + " merged 2026-11-11" in r
+    assert _pushed(repo)
+
+
+def test_bf1_accept_closes_a_planned_story_with_evidence_only(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--evidence", "built and deployed by hand, checked live", "--yes")
+    assert "built outside the fleet: built and deployed by hand, checked live" in row(repo)
+
+
+def test_bf1_an_unmerged_pr_changes_nothing(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    before, n = row(repo), _commits(repo)
+
+    def not_merged(url):
+        raise sf.PlanError(f"{url} is OPEN, not merged")
+    monkeypatch.setattr(sf, "verify_pr_merged", not_merged)
+    with pytest.raises(SystemExit, match="is OPEN, not merged"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR, "--yes")
+    assert row(repo) == before and _commits(repo) == n
+
+
+def test_bf1_no_evidence_changes_nothing(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    before = row(repo)
+    with pytest.raises(SystemExit, match="needs evidence"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--yes")
+    assert row(repo) == before
+
+
+def test_bf2_planned_without_the_flag_is_refused_and_the_message_is_unchanged(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    with pytest.raises(SystemExit, match="is not in review"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--pr", PR, "--yes")
+    assert "planned" in row(repo)
+
+
+@pytest.mark.parametrize("name", ["blocked", "cancelled", "done"])
+def test_bf2_blocked_cancelled_and_closed_stay_refused(repo, monkeypatch, name):
+    put(repo, OTHER[name])
+    before, n = row(repo), _commits(repo)
+    with pytest.raises(SystemExit, match="not accepted"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR, "--yes")
+    assert row(repo) == before and _commits(repo) == n
+
+
+@pytest.mark.parametrize("status", [IN_PROGRESS, "🔍 in review"])
+def test_bf2_in_progress_and_in_review_point_at_their_own_command(repo, monkeypatch, status):
+    put(repo, status)
+    with pytest.raises(SystemExit) as ex:
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR, "--yes")
+    assert ("--from-in-progress" if "progress" in status else "without --from-planned") in str(ex.value)
+
+
+def test_bf2_a_missing_story_is_refused(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    with pytest.raises(SystemExit, match="not in the backlog"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-777", "--from-planned", "--pr", PR, "--yes")
+
+
+def test_bf2_the_existing_in_progress_and_review_paths_are_unchanged(repo, monkeypatch):
+    put(repo, IN_PROGRESS)
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-in-progress", "--pr", PR, "--yes")
+    assert "accepted from in progress, run never reached review" in row(repo) and "built outside" not in row(repo)
+
+
+TEXT = "owner request 2026-12-17: a Cancel subscription button in the app"
+
+
+def test_bf3_queue_story_built_pr_registers_and_closes_in_one_commit(repo, monkeypatch):
+    put(repo, "🏃 in progress 2026-11-09")
+    n = _commits(repo)
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--response", "7", "--built-pr", PR, "--yes")
+    r = row(repo, "DM-002")
+    assert "✅ done" in r and "built outside the fleet: " + PR + " merged 2026-11-11" in r and "(response #7)" in r
+    assert _commits(repo) == n + 1 and _pushed(repo)
+
+
+def test_bf3_an_unmerged_pr_adds_nothing(repo, monkeypatch):
+    put(repo, "🏃 in progress 2026-11-09")
+    n = _commits(repo)
+
+    def not_merged(url):
+        raise sf.PlanError(f"{url} is OPEN, not merged")
+    monkeypatch.setattr(sf, "verify_pr_merged", not_merged)
+    with pytest.raises(SystemExit, match="not queued: .* is OPEN, not merged"):
+        cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--built-pr", PR, "--yes")
+    assert _commits(repo) == n and "DM-002" not in (repo / "demo" / "product-backlog.md").read_text()
+
+
+def test_bf3_closing_needs_the_owner_to_confirm(repo, monkeypatch):
+    put(repo, "🏃 in progress 2026-11-09")
+    n = _commits(repo)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(SystemExit, match="needs your confirmation"):
+        cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--built-pr", PR)
+    assert _commits(repo) == n
+
+
+def test_bf3_answering_no_adds_nothing(repo, monkeypatch, capsys):
+    put(repo, "🏃 in progress 2026-11-09")
+    n = _commits(repo)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: "n")
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--built-pr", PR)
+    assert _commits(repo) == n and "nothing added" in capsys.readouterr().out
+
+
+def test_bf3_without_built_pr_the_story_is_still_registered_as_planned(repo, monkeypatch):
+    put(repo, "🏃 in progress 2026-11-09")
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT)
+    assert "🔵 planned" in row(repo, "DM-002")
+
+
+def test_bf3_a_second_run_with_the_same_response_adds_nothing_and_points_at_accept(repo, monkeypatch, capsys):
+    put(repo, "🏃 in progress 2026-11-09")
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--response", "7")
+    n = _commits(repo)
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--response", "7", "--built-pr", PR, "--yes")
+    out = capsys.readouterr().out
+    assert _commits(repo) == n and "already queued" in out and "--from-planned" in out
+
+
+def test_bf3_register_built_story_needs_evidence(repo):
+    put(repo, "🏃 in progress 2026-11-09")
+    with pytest.raises(sf.PlanError, match="needs evidence"):
+        sf.register_built_story(repo, "demo", "T", "q", "  ", "michael", "2026-11-12")

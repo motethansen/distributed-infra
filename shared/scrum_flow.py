@@ -840,39 +840,76 @@ def mark_story(repo: Path, project: str, bid: str, status: str, evidence: str | 
 
 
 FROM_IN_PROGRESS_PREFIX = "accepted from in progress, run never reached review: "
+FROM_PLANNED_PREFIX = "built outside the fleet: "
+
+
+def _refuse_other_status(bid: str, status: str, backlog_edit, *, expect: str) -> None:
+    """Raise PlanError unless the row's leading status is `expect` ('in progress' or 'planned'). One distinct sentence per
+    other status, each saying what to do instead."""
+    from_flag = "--from-in-progress" if expect == "in progress" else "--from-planned"
+    low = backlog_edit.leading_status(status).lower()
+    if expect in low:
+        return
+    if "in review" in low:
+        raise PlanError(f"{bid} is already in review; close it without {from_flag}")
+    if "in progress" in low:
+        raise PlanError(f"{bid} is in progress, not planned; use --from-in-progress if the run never reached review")
+    if "planned" in low:
+        raise PlanError(f"{bid} is planned, not in progress; nothing has run for it, so it cannot be accepted from in progress. "
+                        "If it was built outside the fleet, use --from-planned")
+    if "blocked" in low:
+        raise PlanError(f"{bid} is blocked, not {expect}; unblock it first, it cannot be accepted from {expect}")
+    if "cancel" in low or low.startswith("❌"):
+        raise PlanError(f"{bid} is cancelled; a cancelled story cannot be accepted from {expect}")
+    if "done" in low or backlog_edit.is_closed_status(status):
+        raise PlanError(f"{bid} is already closed ({backlog_edit.leading_status(status)}); nothing to accept")
+    raise PlanError(f"{bid} has status '{backlog_edit.leading_status(status)}', which is not '{expect}'; cannot accept it from {expect}")
 
 
 def close_story(repo: Path, project: str, bid: str, who: str, day: str, evidence: str, run=subprocess.run,
-                *, from_in_progress: bool = False) -> dict:
+                *, from_in_progress: bool = False, from_planned: bool = False) -> dict:
     """Close a story. Only call this after the human confirmed at a sprint review.
     from_in_progress=True (owner states the work is finished although the run never reached review) also accepts an
-    'in progress' row, needs non-empty evidence and records that in the evidence line."""
+    'in progress' row, needs non-empty evidence and records that in the evidence line.
+    from_planned=True (owner states the story was built outside the fleet, so nothing ever ran for it) accepts a 'planned' row
+    on the same terms and records "built outside the fleet: <evidence>". Blocked, cancelled and closed rows stay refused."""
     from shared import backlog_edit
-    status = backlog_edit.status_of((repo / project / "product-backlog.md").read_text(encoding="utf-8"), bid)
-    if not from_in_progress:
+    if from_in_progress and from_planned:
+        raise PlanError("--from-in-progress and --from-planned cannot be combined: a story is either planned or in progress")
+    try:
+        status = backlog_edit.status_of((repo / project / "product-backlog.md").read_text(encoding="utf-8"), bid)
+    except backlog_edit.BacklogError as e:                      # a mistyped story id is a refusal, not a traceback
+        raise PlanError(str(e)) from e
+    except OSError as e:
+        raise PlanError(f"cannot read {project}/product-backlog.md: {type(e).__name__}") from e
+    if not (from_in_progress or from_planned):
         if not status.startswith("🔍"):
             raise PlanError(f"{bid} is not in review; only a story whose work is finished and under review can be closed")
     else:
-        low = backlog_edit.leading_status(status).lower()
-        if "in progress" in low:
-            pass
-        elif "in review" in low:
-            raise PlanError(f"{bid} is already in review; close it without --from-in-progress")
-        elif "planned" in low:
-            raise PlanError(f"{bid} is planned, not in progress; nothing has run for it, so it cannot be accepted from in progress")
-        elif "blocked" in low:
-            raise PlanError(f"{bid} is blocked, not in progress; unblock it first, it cannot be accepted from in progress")
-        elif "cancel" in low or low.startswith("❌"):
-            raise PlanError(f"{bid} is cancelled; a cancelled story cannot be accepted from in progress")
-        elif "done" in low or backlog_edit.is_closed_status(status):
-            raise PlanError(f"{bid} is already closed ({backlog_edit.leading_status(status)}); nothing to accept")
-        else:
-            raise PlanError(f"{bid} has status '{backlog_edit.leading_status(status)}', which is not 'in progress'; cannot accept it from in progress")
+        _refuse_other_status(bid, status, backlog_edit, expect="planned" if from_planned else "in progress")
         if not (evidence or "").strip():
-            raise PlanError(f"accepting {bid} from in progress needs evidence: a merged PR or what you verified")
-        evidence = FROM_IN_PROGRESS_PREFIX + evidence.strip()
+            what = "built outside the fleet" if from_planned else "accepting it from in progress"
+            raise PlanError(f"{what} needs evidence for {bid}: a merged PR or what you verified")
+        evidence = (FROM_PLANNED_PREFIX if from_planned else FROM_IN_PROGRESS_PREFIX) + evidence.strip()
     return edit_backlog(repo, project, lambda t: (backlog_edit.set_status(t, bid, f"✅ done {day}", f"{evidence}; closed after sprint review, confirmed by {who}", closing=True), None),
                         f"{project}: {bid} closed after sprint review, confirmed by {who}", run=run)
+
+
+def register_built_story(repo: Path, project: str, title: str, queued_evidence: str, built_evidence: str, who: str, day: str,
+                         run=subprocess.run) -> dict:
+    """A request that is already built and merged: add the row and close it in ONE commit, so the backlog never shows it as planned.
+    built_evidence is required (the caller has had GitHub confirm the PR); it is recorded as "built outside the fleet: ...". """
+    from shared import backlog_edit
+    if not (built_evidence or "").strip():
+        raise PlanError("a story that is already built needs evidence: a merged PR")
+
+    def fn(t: str):
+        t, sid = backlog_edit.add_story(t, title, evidence=queued_evidence)
+        t = backlog_edit.set_status(t, sid, f"✅ done {day}", f"{FROM_PLANNED_PREFIX}{built_evidence.strip()}; closed after sprint review, confirmed by {who}", closing=True)
+        return t, sid
+    r = edit_backlog(repo, project, fn, f"{project}: story registered and closed, built outside the fleet, confirmed by {who} (dis-agent)", run=run)
+    r["id"] = r["result"]
+    return r
 
 
 _STALLS = (
