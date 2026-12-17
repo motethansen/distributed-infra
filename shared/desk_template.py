@@ -41,7 +41,7 @@ class DeskError(ValueError):
 @dataclass(frozen=True)
 class Finding:
     project: str
-    kind: str          # missing | drifted | symlink | not_a_file | stale_fields | orphan_desk | no_entry
+    kind: str          # missing | drifted | symlink | not_a_file | unreadable | stale_fields | orphan_desk | no_entry
     detail: str
 
     def line(self) -> str:
@@ -192,7 +192,11 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
         elif not path.exists():
             found.append(Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`"))
         else:
-            raw = path.read_bytes()
+            try:
+                raw = path.read_bytes()
+            except OSError as e:
+                found.append(Finding(name, "unreadable", f"{folder}/CLAUDE.md cannot be read: {type(e).__name__}"))
+                continue
             have = raw.decode("utf-8", errors="replace")
             if raw != want.encode("utf-8"):
                 changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))

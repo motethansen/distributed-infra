@@ -348,3 +348,19 @@ def test_the_close_example_and_the_cleanup_lookup_are_scoped_to_the_project():
         t = dt.render(n)
         assert f"`/close {n} <sprint> <story>`" in t and f"`dis-agent review -p {n}` or the task list" in t
         assert "/close distributed-infra 1" not in t or n == "distributed-infra"
+
+
+def test_an_unreadable_desk_file_is_a_finding_and_the_scan_goes_on(tmp_path, monkeypatch):
+    f = {**_tmp_fields(), "second": {**_tmp_fields()["demo"]}}
+    repos = {**REPOS, "second": "r2"}
+    for n in ("demo", "second"):
+        dt.write(tmp_path, n, fields=f, repos=repos, template=TPL)
+    real = Path.read_bytes
+
+    def deny(self):
+        if self.parent.name == "scrum-desk-demo":
+            raise PermissionError("no")
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", deny)
+    found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
+    assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]
