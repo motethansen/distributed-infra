@@ -38,6 +38,10 @@ class DeskError(ValueError):
     pass
 
 
+class FactsError(DeskError):
+    """The private desk-facts.md exists but cannot be read."""
+
+
 @dataclass(frozen=True)
 class Finding:
     project: str
@@ -80,7 +84,11 @@ def private_facts(project: str, facts_root: Path | None) -> list[str]:
     f = facts_root / project / "desk-facts.md"
     if not f.is_file() or f.is_symlink():
         return []
-    return [ln[2:].strip() for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("- ") and ln[2:].strip()]
+    try:
+        text = f.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise FactsError(f"{f} cannot be read: {type(e).__name__}") from e
+    return [ln[2:].strip() for ln in text.splitlines() if ln.startswith("- ") and ln[2:].strip()]
 
 
 def desk_folder_name(project: str, fields: dict) -> str:
@@ -182,6 +190,9 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
         path = desks_root / folder / "CLAUDE.md"
         try:
             want = render(name, fields, repos, template, vantage=vantage, facts_root=facts_root)
+        except FactsError as e:
+            found.append(Finding(name, "unreadable", str(e)))
+            continue
         except DeskError as e:
             found.append(Finding(name, "no_entry", str(e)))
             continue

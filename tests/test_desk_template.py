@@ -364,3 +364,16 @@ def test_an_unreadable_desk_file_is_a_finding_and_the_scan_goes_on(tmp_path, mon
     monkeypatch.setattr(Path, "read_bytes", deny)
     found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
     assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]
+
+
+def test_an_unreadable_private_facts_file_is_a_finding_and_the_scan_goes_on(tmp_path):
+    f = {**_tmp_fields(), "second": {**_tmp_fields()["demo"]}}
+    repos = {**REPOS, "second": "r2"}
+    (tmp_path / "desks").mkdir()
+    for n in ("demo", "second"):
+        dt.write(tmp_path / "desks", n, fields=f, repos=repos, template=TPL)
+    notes = tmp_path / "notes" / "demo"
+    notes.mkdir(parents=True)
+    (notes / "desk-facts.md").write_bytes(b"- caf\xe9 \xff\xfe broken\n")
+    found = dt.check(tmp_path / "desks", fields=f, repos=repos, template=TPL, today=date(2026, 12, 18), facts_root=tmp_path / "notes")
+    assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]
