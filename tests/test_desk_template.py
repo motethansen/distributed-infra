@@ -417,3 +417,19 @@ def test_the_command_reports_a_bad_date_and_a_bad_fields_file_without_a_tracebac
     monkeypatch.setattr(dt, "load_repos", broken)
     with pytest.raises(SystemExit, match="must be a mapping"):
         desk_gen.main(["--check", "--desks-root", str(tmp_path)])
+
+
+def test_a_desk_folder_that_cannot_be_examined_is_a_finding_and_the_scan_goes_on(tmp_path, monkeypatch):
+    f = {**_tmp_fields(), "second": {**_tmp_fields()["demo"]}}
+    repos = {**REPOS, "second": "r2"}
+    for n in ("demo", "second"):
+        dt.write(tmp_path, n, fields=f, repos=repos, template=TPL)
+    real = Path.is_symlink
+
+    def deny(self):
+        if self.name == "CLAUDE.md" and self.parent.name == "scrum-desk-demo":
+            raise PermissionError("no search permission")
+        return real(self)
+    monkeypatch.setattr(Path, "is_symlink", deny)
+    found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
+    assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]

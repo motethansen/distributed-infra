@@ -201,6 +201,23 @@ def _first_differences(want: str, have: str, n: int = 4) -> str:
     return "; ".join(out)
 
 
+def _probe(desks_root: Path, folder: str, name: str, path: Path, want: str) -> list[Finding]:
+    """What is wrong with one desk file, if anything. May raise OSError; the caller reports that as 'unreadable'."""
+    if path.is_symlink() or (desks_root / folder).is_symlink():
+        return [Finding(name, "symlink", f"{folder}/CLAUDE.md is (or sits in) a symbolic link; a desk must be a plain file in its own folder")]
+    if path.exists() and not path.is_file():
+        return [Finding(name, "not_a_file", f"{folder}/CLAUDE.md exists but is not a regular file")]
+    if not path.exists():
+        return [Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`")]
+    raw = path.read_bytes()
+    if raw == want.encode("utf-8"):
+        return []
+    have = raw.decode("utf-8", errors="replace")
+    changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))
+    how = f"{changed} lines; {_first_differences(want, have)}" if changed else "line endings or trailing whitespace only"
+    return [Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {how}")]
+
+
 def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = None, template: str | None = None,
           today: date | None = None, vantage: str | None = None, facts_root: Path | None = None) -> list[Finding]:
     fields = fields if fields is not None else load_fields()
@@ -222,23 +239,10 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
         except DeskError as e:
             found.append(Finding(name, "no_entry", str(e)))
             continue
-        if path.is_symlink() or (desks_root / folder).is_symlink():
-            found.append(Finding(name, "symlink", f"{folder}/CLAUDE.md is (or sits in) a symbolic link; a desk must be a plain file in its own folder"))
-        elif path.exists() and not path.is_file():
-            found.append(Finding(name, "not_a_file", f"{folder}/CLAUDE.md exists but is not a regular file"))
-        elif not path.exists():
-            found.append(Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`"))
-        else:
-            try:
-                raw = path.read_bytes()
-            except OSError as e:
-                found.append(Finding(name, "unreadable", f"{folder}/CLAUDE.md cannot be read: {type(e).__name__}"))
-                continue
-            have = raw.decode("utf-8", errors="replace")
-            if raw != want.encode("utf-8"):
-                changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))
-                how = f"{changed} lines; {_first_differences(want, have)}" if changed else "line endings or trailing whitespace only"
-                found.append(Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {how}"))
+        try:
+            found.extend(_probe(desks_root, folder, name, path, want))
+        except OSError as e:                         # e.g. a desk folder without search permission: report it and go on
+            found.append(Finding(name, "unreadable", f"{folder}/CLAUDE.md cannot be examined: {type(e).__name__}"))
         try:
             age = (today - _day(f["reviewed"])).days
         except DeskError as e:
@@ -251,10 +255,12 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
         if name not in fields:
             found.append(Finding(name, "no_entry", "is in config/scrum_projects.yaml but has no entry in config/desk/projects.yaml (add one, or `desk: none`)"))
     # a desk folder nobody owns
-    if desks_root.is_dir():
+    try:
         for d in sorted(desks_root.glob("scrum-desk*")):
             if (d.is_dir() or d.is_symlink()) and d.name not in owned:
                 found.append(Finding(d.name, "orphan_desk", "is a desk folder with no entry in config/desk/projects.yaml"))
+    except OSError as e:
+        found.append(Finding(str(desks_root), "unreadable", f"the desks folder cannot be listed: {type(e).__name__}"))
     return found
 
 
