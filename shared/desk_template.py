@@ -105,9 +105,9 @@ def private_facts(project: str, facts_root: Path | None) -> list[str]:
     if not facts_root or not _PROJECT.match(project):
         return []
     f = facts_root / project / "desk-facts.md"
-    if not f.is_file() or f.is_symlink():
-        return []
     try:
+        if f.is_symlink() or not f.is_file():
+            return []
         text = f.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         raise FactsError(f"{f} cannot be read: {type(e).__name__}") from e

@@ -433,3 +433,29 @@ def test_a_desk_folder_that_cannot_be_examined_is_a_finding_and_the_scan_goes_on
     monkeypatch.setattr(Path, "is_symlink", deny)
     found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
     assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]
+
+
+def test_write_reports_a_failing_desk_and_still_writes_the_others(tmp_path, capsys):
+    (tmp_path / "scrum-desk-molbot").mkdir()
+    (tmp_path / "scrum-desk-molbot" / "CLAUDE.md").mkdir()          # a directory where the file should be
+    rc = desk_gen.main(["--write", "--only", "molbot", "--only", "winedragons", "--desks-root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAILED" in out and "molbot" in out
+    assert (tmp_path / "scrum-desk-winedragons" / "CLAUDE.md").exists()
+
+
+def test_a_private_facts_folder_that_cannot_be_probed_is_a_finding(tmp_path, monkeypatch):
+    f = _tmp_fields()
+    (tmp_path / "d").mkdir()
+    dt.write(tmp_path / "d", "demo", fields=f, repos=REPOS, template=TPL)
+    notes = tmp_path / "notes"
+    (notes / "demo").mkdir(parents=True)
+    real = Path.is_symlink
+
+    def deny(self):
+        if self.name == "desk-facts.md":
+            raise PermissionError("no")
+        return real(self)
+    monkeypatch.setattr(Path, "is_symlink", deny)
+    found = dt.check(tmp_path / "d", fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18), facts_root=notes)
+    assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]

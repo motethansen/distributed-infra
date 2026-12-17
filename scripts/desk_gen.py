@@ -52,9 +52,15 @@ def main(argv: list[str] | None = None) -> int:
             for n in names:
                 if n not in fields or fields[n].get("desk") == "none":
                     sys.exit(f"{n} has no desk entry in config/desk/projects.yaml")
+            failed = 0
             for n in names:
-                print(f"{dt.desk_folder_name(n, fields):<32} {dt.write(root, n, fields=fields, vantage=a.vantage, facts_root=facts_root)}")
-            return 0
+                try:
+                    result = dt.write(root, n, fields=fields, vantage=a.vantage, facts_root=facts_root)
+                except (dt.DeskError, OSError) as e:               # one bad desk does not stop the others
+                    failed += 1
+                    result = f"FAILED: {e if isinstance(e, dt.DeskError) else type(e).__name__ + ': ' + str(e)[:120]}"
+                print(f"{dt.desk_folder_name(n, fields):<32} {result}")
+            return 1 if failed else 0
         found = dt.check(root, vantage=a.vantage, facts_root=facts_root, today=a.today)
     except dt.DeskError as e:
         sys.exit(str(e))
