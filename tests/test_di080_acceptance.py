@@ -457,10 +457,80 @@ def test_bf2_a_missing_story_is_refused(repo, monkeypatch):
         cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-777", "--from-planned", "--pr", PR, "--yes")
 
 
-def test_bf2_the_existing_in_progress_and_review_paths_are_unchanged(repo, monkeypatch):
+def test_bf2_the_existing_in_progress_path_is_unchanged(repo, monkeypatch):
     put(repo, IN_PROGRESS)
     cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-in-progress", "--pr", PR, "--yes")
     assert "accepted from in progress, run never reached review" in row(repo) and "built outside" not in row(repo)
+
+
+def test_bf2_the_existing_in_review_path_is_unchanged(repo, monkeypatch):
+    put(repo, "🔍 in review")
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--pr", PR, "--yes")
+    r = row(repo)
+    assert "✅ done" in r and PR in r and "built outside" not in r and "accepted from in progress" not in r
+
+
+CFG = {"projects": {"demo": {"repo": "git@github.com:o/r.git"}}}
+
+
+def test_bf4_a_merged_pr_of_another_repo_does_not_close_a_planned_story(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    monkeypatch.setattr(da, "projects_cfg", lambda: CFG)
+    before, n = row(repo), _commits(repo)
+    with pytest.raises(SystemExit, match="belongs to x/other, not to demo's repo o/r"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", "https://github.com/x/other/pull/3", "--yes")
+    assert row(repo) == before and _commits(repo) == n
+
+
+def test_bf4_a_pr_of_the_projects_own_repo_closes_it(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    monkeypatch.setattr(da, "projects_cfg", lambda: CFG)
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR + "/", "--yes")
+    assert "built outside the fleet" in row(repo)
+
+
+def test_bf4_queue_story_built_pr_checks_the_repo_before_asking_github_or_writing(repo, monkeypatch):
+    put(repo, "🏃 in progress 2026-11-09")
+    monkeypatch.setattr(da, "projects_cfg", lambda: CFG)
+    monkeypatch.setattr(sf, "verify_pr_merged", lambda url: pytest.fail("GitHub must not be asked about a PR of another repo"))
+    n = _commits(repo)
+    with pytest.raises(SystemExit, match="not queued: .*belongs to x/other"):
+        cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--built-pr", "https://github.com/x/other/pull/3", "--yes")
+    assert _commits(repo) == n
+
+
+@pytest.mark.parametrize("url,ok", [("https://github.com/o/r/pull/9", True), ("https://github.com/O/R/pull/9/files", True),
+                                    ("https://github.com/o/other/pull/9", False), ("https://example.com/o/r/pull/9", False)])
+def test_bf4_check_pr_in_repo(url, ok):
+    if ok:
+        sf.check_pr_in_repo(url, "demo", CFG)
+    else:
+        with pytest.raises(sf.PlanError):
+            sf.check_pr_in_repo(url, "demo", CFG)
+
+
+def test_bf4_an_unconfigured_project_is_not_blocked():
+    sf.check_pr_in_repo("https://github.com/x/y/pull/1", "demo", {"projects": {}})
+
+
+def test_bf5_a_failed_commit_leaves_the_backlog_as_it_was_and_a_retry_works(repo, monkeypatch):
+    """The row was written and staged before the commit failed; it must not stay behind (a retry with --response would say 'already queued')."""
+    put(repo, "🏃 in progress 2026-11-09")
+    path = repo / "demo" / "product-backlog.md"
+    before = path.read_text()
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if cmd[:4] == ["git", "-C", str(repo), "commit"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "hook said no")
+        return real(cmd, *a, **k)
+    from shared import backlog_edit
+    with pytest.raises(sf.PlanError, match="git commit failed: hook said no"):
+        sf.edit_backlog(repo, "demo", lambda t: backlog_edit.add_story(t, "T", evidence="e (response #7)"), "m", run=run)
+    assert path.read_text() == before
+    assert subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout.strip() == ""
+    cli(monkeypatch, "queue-story", "-p", "demo", "--text", TEXT, "--response", "7")
+    assert "(response #7)" in path.read_text()
 
 
 TEXT = "owner request 2026-12-17: a Cancel subscription button in the app"

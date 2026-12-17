@@ -792,7 +792,8 @@ def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create
     reported, not fatal: the commit is kept for the next push. Refuses to run over uncommitted changes (a human may be editing)."""
     from shared import backlog_edit, sprint_edit
     path = repo / rel
-    if path.exists():
+    existed = path.exists()
+    if existed:
         if _git(repo, "status", "--porcelain", "--", rel, run=run).stdout.strip():
             raise PlanError(f"{path.name} has uncommitted changes (you may be editing it); commit or stash them first")
         text = path.read_text(encoding="utf-8")
@@ -809,6 +810,12 @@ def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create
     _git(repo, "add", rel, run=run)
     c = _git(repo, "commit", "-q", "-m", message, "--", rel, run=run)
     if c.returncode != 0:
+        # put the file back as it was: a row written and staged but never committed would read as done, and a retry would think it was queued
+        _git(repo, "reset", "-q", "HEAD", "--", rel, run=run)
+        if existed:
+            path.write_text(text, encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
         raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200])
     pushed = _git(repo, "push", "-q", "origin", "HEAD", run=run)
     return {"result": result, "committed": True, "pushed": pushed.returncode == 0,
@@ -1037,6 +1044,19 @@ def pr_links(text: str, slug: str | None) -> list[str]:
             if u not in urls:
                 urls.append(u)
     return urls
+
+
+def check_pr_in_repo(url: str, project: str, projects_cfg: dict) -> None:
+    """A merged PR closes a story only when it is a PR of that project's own repo: a merged PR from any other repository proves nothing.
+    Silent when the project or its repo is not configured (nothing to compare with)."""
+    want = repo_slug(((projects_cfg.get("projects") or {}).get(project) or {}).get("repo"))
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+(?:[/?#].*)?$", (url or "").strip())
+    if not want or not m:
+        if want and not m:
+            raise PlanError(f"{url} is not a GitHub pull request URL of {want}")
+        return
+    if m.group(1).lower() != want.lower():
+        raise PlanError(f"{url} belongs to {m.group(1)}, not to {project}'s repo {want}; name a PR of that repo, or give --evidence")
 
 
 def verify_pr_merged(url: str, run=subprocess.run) -> dict:

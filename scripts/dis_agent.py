@@ -892,6 +892,8 @@ def cmd_accept(a) -> None:
     parts = []
     if a.pr:
         try:
+            if fpl:
+                sf.check_pr_in_repo(a.pr, a.project, projects_cfg())
             m = sf.verify_pr_merged(a.pr)
         except sf.PlanError as e:
             sys.exit(f"not accepted: {e}")
@@ -957,6 +959,7 @@ def _queue_built_story(a, who: str, day: str, title: str, queued_evidence: str, 
     """queue-story --built-pr: the request is already built and merged. GitHub must show the PR merged (checked, not trusted); the
     owner confirms; the row is added and closed in one commit as 'built outside the fleet'."""
     try:
+        sf.check_pr_in_repo(pr, a.project, projects_cfg())
         m = sf.verify_pr_merged(pr)
     except sf.PlanError as e:
         sys.exit(f"not queued: {e}")
