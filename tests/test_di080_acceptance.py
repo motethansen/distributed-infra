@@ -60,6 +60,7 @@ def repo(tmp_path, monkeypatch):
     _git(work, "commit", "-q", "-m", "init")
     _git(work, "push", "-q", "-u", "origin", "HEAD:main")
     monkeypatch.setattr(da, "viz_repo", lambda: work)
+    monkeypatch.setattr(da, "projects_cfg", lambda: {"projects": {"demo": {"repo": "git@github.com:o/r.git"}}})
     monkeypatch.setattr(da, "_sprint_step", lambda what, fn: None)
     monkeypatch.setattr(sf, "find_sprint_of", lambda *a, **k: None)
     monkeypatch.setattr(sf, "verify_pr_merged", lambda url: {"merged_at": "2026-11-11", "title": "the work"})
@@ -509,8 +510,26 @@ def test_bf4_check_pr_in_repo(url, ok):
             sf.check_pr_in_repo(url, "demo", CFG)
 
 
-def test_bf4_an_unconfigured_project_is_not_blocked():
-    sf.check_pr_in_repo("https://github.com/x/y/pull/1", "demo", {"projects": {}})
+@pytest.mark.parametrize("cfg", [{"projects": {}}, {"projects": {"demo": {}}}, {"projects": {"demo": {"repo": "git@gitlab.com:o/r.git"}}}])
+def test_bf4_when_the_repo_cannot_be_worked_out_a_pr_is_refused_and_evidence_is_asked_for(cfg):
+    with pytest.raises(sf.PlanError, match="give --evidence"):
+        sf.check_pr_in_repo("https://github.com/o/r/pull/1", "demo", cfg)
+
+
+def test_bf5_a_save_made_meanwhile_is_not_overwritten_by_the_rollback(repo):
+    put(repo, "🏃 in progress 2026-11-09")
+    path = repo / "demo" / "product-backlog.md"
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if cmd[:4] == ["git", "-C", str(repo), "commit"]:
+            path.write_text(path.read_text() + "\nowner typed this meanwhile\n")
+            return subprocess.CompletedProcess(cmd, 1, "", "hook said no")
+        return real(cmd, *a, **k)
+    from shared import backlog_edit
+    with pytest.raises(sf.PlanError, match="changed by someone else meanwhile"):
+        sf.edit_backlog(repo, "demo", lambda t: backlog_edit.add_story(t, "T", evidence="e"), "m", run=run)
+    assert "owner typed this meanwhile" in path.read_text()
 
 
 def test_bf5_a_failed_commit_leaves_the_backlog_as_it_was_and_a_retry_works(repo, monkeypatch):

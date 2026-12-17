@@ -812,11 +812,14 @@ def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create
     if c.returncode != 0:
         # put the file back as it was: a row written and staged but never committed would read as done, and a retry would think it was queued
         _git(repo, "reset", "-q", "HEAD", "--", rel, run=run)
-        if existed:
+        mine = path.exists() and path.read_text(encoding="utf-8") == new
+        if mine and existed:
             path.write_text(text, encoding="utf-8")
-        else:
+        elif mine:
             path.unlink(missing_ok=True)
-        raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200])
+        # when the file no longer holds exactly what this call wrote, someone saved it meanwhile: leave their version alone
+        raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200]
+                        + ("" if mine else f"; {path.name} was changed by someone else meanwhile and was left as it is"))
     pushed = _git(repo, "push", "-q", "origin", "HEAD", run=run)
     return {"result": result, "committed": True, "pushed": pushed.returncode == 0,
             "push_error": None if pushed.returncode == 0 else (pushed.stderr or "").strip().splitlines()[-1:] or ["push failed"]}
@@ -1048,15 +1051,17 @@ def pr_links(text: str, slug: str | None) -> list[str]:
 
 def check_pr_in_repo(url: str, project: str, projects_cfg: dict) -> None:
     """A merged PR closes a story only when it is a PR of that project's own repo: a merged PR from any other repository proves nothing.
-    Silent when the project or its repo is not configured (nothing to compare with)."""
+    Fails closed: when the project's GitHub repo cannot be worked out (not configured, or hosted elsewhere) a PR cannot be tied to it,
+    so the owner gives --evidence instead."""
     want = repo_slug(((projects_cfg.get("projects") or {}).get(project) or {}).get("repo"))
+    if not want:
+        raise PlanError(f"cannot tell which GitHub repository {project} uses (see config/scrum_projects.yaml), so a PR cannot be tied to it; give --evidence instead of --pr")
     m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+(?:[/?#].*)?$", (url or "").strip())
-    if not want or not m:
-        if want and not m:
-            raise PlanError(f"{url} is not a GitHub pull request URL of {want}")
-        return
+    if not m:
+        raise PlanError(f"{url} is not a GitHub pull request URL of {want}")
     if m.group(1).lower() != want.lower():
-        raise PlanError(f"{url} belongs to {m.group(1)}, not to {project}'s repo {want}; name a PR of that repo, or give --evidence")
+        raise PlanError(f"{url} belongs to {m.group(1)}, not to {project}'s repo {want}; name a PR of that repo, or give --evidence "
+                        "(a renamed repository keeps its old name in the config until someone updates it)")
 
 
 def verify_pr_merged(url: str, run=subprocess.run) -> dict:
