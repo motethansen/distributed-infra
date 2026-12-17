@@ -112,6 +112,7 @@ def test_cli_passes_the_flag_and_continues_when_the_fleet_is_unreachable(monkeyp
     got = []
     monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: got.append(k) or {"committed": True, "pushed": True, "push_error": None})
     monkeypatch.setattr(da.sf, "find_sprint_of", lambda *a: None)
+    monkeypatch.setattr(da.sf, "check_can_close", lambda *a, **k: None)
     monkeypatch.setattr(da, "viz_repo", lambda: Path("/nonexistent"))
     monkeypatch.setattr(da, "_report", lambda *a, **k: None)
 
@@ -227,6 +228,7 @@ def test_cli_passes_from_planned_through(monkeypatch):
     got = []
     monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: got.append(k) or {"committed": True, "pushed": True, "push_error": None})
     monkeypatch.setattr(da.sf, "find_sprint_of", lambda *a: None)
+    monkeypatch.setattr(da.sf, "check_can_close", lambda *a, **k: None)
     monkeypatch.setattr(da, "viz_repo", lambda: Path("/nonexistent"))
     monkeypatch.setattr(da, "_report", lambda *a, **k: None)
     monkeypatch.setattr(da, "_warn_running_fleet_task", lambda *a, **k: None)

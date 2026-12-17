@@ -876,33 +876,49 @@ def _refuse_other_status(bid: str, status: str, backlog_edit, *, expect: str) ->
     raise PlanError(f"{bid} has status '{backlog_edit.leading_status(status)}', which is not '{expect}'; cannot accept it from {expect}")
 
 
+def _closing_gate(status: str, bid: str, evidence: str, backlog_edit, *, from_in_progress: bool, from_planned: bool) -> str:
+    """The rules for closing a story from its current status. Raises PlanError; returns the evidence to record."""
+    if from_in_progress and from_planned:
+        raise PlanError("--from-in-progress and --from-planned cannot be combined: a story is either planned or in progress")
+    if not (from_in_progress or from_planned):
+        if not status.startswith("🔍"):
+            raise PlanError(f"{bid} is not in review; only a story whose work is finished and under review can be closed")
+        return evidence
+    _refuse_other_status(bid, status, backlog_edit, expect="planned" if from_planned else "in progress")
+    if not (evidence or "").strip():
+        what = "built outside the fleet" if from_planned else "accepting it from in progress"
+        raise PlanError(f"{what} needs evidence for {bid}: a merged PR or what you verified")
+    return (FROM_PLANNED_PREFIX if from_planned else FROM_IN_PROGRESS_PREFIX) + evidence.strip()
+
+
+def check_can_close(repo: Path, project: str, bid: str, evidence: str = "x", *, from_in_progress: bool = False, from_planned: bool = False) -> None:
+    """Refuse early (before GitHub is asked and before the owner is asked to confirm) a close that close_story would refuse."""
+    from shared import backlog_edit
+    try:
+        status = backlog_edit.status_of((repo / project / "product-backlog.md").read_text(encoding="utf-8"), bid)
+    except backlog_edit.BacklogError as e:
+        raise PlanError(str(e)) from e
+    except OSError as e:
+        raise PlanError(f"cannot read {project}/product-backlog.md: {type(e).__name__}") from e
+    _closing_gate(status, bid, evidence, backlog_edit, from_in_progress=from_in_progress, from_planned=from_planned)
+
+
 def close_story(repo: Path, project: str, bid: str, who: str, day: str, evidence: str, run=subprocess.run,
                 *, from_in_progress: bool = False, from_planned: bool = False) -> dict:
     """Close a story. Only call this after the human confirmed at a sprint review.
     from_in_progress=True (owner states the work is finished although the run never reached review) also accepts an
     'in progress' row, needs non-empty evidence and records that in the evidence line.
     from_planned=True (owner states the story was built outside the fleet, so nothing ever ran for it) accepts a 'planned' row
-    on the same terms and records "built outside the fleet: <evidence>". Blocked, cancelled and closed rows stay refused."""
+    on the same terms and records "built outside the fleet: <evidence>". Blocked, cancelled and closed rows stay refused.
+    The status is checked again on the file as it is when the row is written, so a change made after the owner was asked is not overwritten."""
     from shared import backlog_edit
     if from_in_progress and from_planned:
         raise PlanError("--from-in-progress and --from-planned cannot be combined: a story is either planned or in progress")
-    try:
-        status = backlog_edit.status_of((repo / project / "product-backlog.md").read_text(encoding="utf-8"), bid)
-    except backlog_edit.BacklogError as e:                      # a mistyped story id is a refusal, not a traceback
-        raise PlanError(str(e)) from e
-    except OSError as e:
-        raise PlanError(f"cannot read {project}/product-backlog.md: {type(e).__name__}") from e
-    if not (from_in_progress or from_planned):
-        if not status.startswith("🔍"):
-            raise PlanError(f"{bid} is not in review; only a story whose work is finished and under review can be closed")
-    else:
-        _refuse_other_status(bid, status, backlog_edit, expect="planned" if from_planned else "in progress")
-        if not (evidence or "").strip():
-            what = "built outside the fleet" if from_planned else "accepting it from in progress"
-            raise PlanError(f"{what} needs evidence for {bid}: a merged PR or what you verified")
-        evidence = (FROM_PLANNED_PREFIX if from_planned else FROM_IN_PROGRESS_PREFIX) + evidence.strip()
-    return edit_backlog(repo, project, lambda t: (backlog_edit.set_status(t, bid, f"✅ done {day}", f"{evidence}; closed after sprint review, confirmed by {who}", closing=True), None),
-                        f"{project}: {bid} closed after sprint review, confirmed by {who}", run=run)
+
+    def fn(t: str):
+        ev = _closing_gate(backlog_edit.status_of(t, bid), bid, evidence, backlog_edit, from_in_progress=from_in_progress, from_planned=from_planned)
+        return backlog_edit.set_status(t, bid, f"✅ done {day}", f"{ev}; closed after sprint review, confirmed by {who}", closing=True), None
+    return edit_backlog(repo, project, fn, f"{project}: {bid} closed after sprint review, confirmed by {who}", run=run)
 
 
 def register_built_story(repo: Path, project: str, title: str, queued_evidence: str, built_evidence: str, who: str, day: str,

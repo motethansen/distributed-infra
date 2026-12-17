@@ -613,3 +613,42 @@ def test_bf3_register_built_story_needs_evidence(repo):
     put(repo, "🏃 in progress 2026-11-09")
     with pytest.raises(sf.PlanError, match="needs evidence"):
         sf.register_built_story(repo, "demo", "T", "q", "  ", "michael", "2026-11-12")
+
+
+@pytest.mark.parametrize("name", ["blocked", "cancelled", "done"])
+def test_bf6_a_refused_story_is_refused_before_github_is_asked_or_the_owner_is_prompted(repo, monkeypatch, name):
+    put(repo, OTHER[name])
+    monkeypatch.setattr(sf, "verify_pr_merged", lambda url: pytest.fail("GitHub must not be asked about a story that cannot be closed"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("the owner must not be asked to confirm a refused close"))
+    with pytest.raises(SystemExit, match="not accepted"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR)
+
+
+def test_bf6_a_missing_story_is_refused_before_github_is_asked(repo, monkeypatch):
+    put(repo, "🔵 planned")
+    monkeypatch.setattr(sf, "verify_pr_merged", lambda url: pytest.fail("GitHub must not be asked"))
+    with pytest.raises(SystemExit, match="DM-777 is not in the backlog"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-777", "--from-planned", "--pr", PR, "--yes")
+
+
+def test_bf6_a_change_made_after_the_owner_was_asked_is_not_overwritten(repo, monkeypatch):
+    """The early check passed (planned); by the time the row is written another desk has blocked it: the write re-checks."""
+    put(repo, "🔵 planned")
+    real_ok = sf.verify_pr_merged
+
+    def block_meanwhile(url):
+        put(repo, "🚧 blocked on DM-009")
+        return real_ok(url)
+    monkeypatch.setattr(sf, "verify_pr_merged", block_meanwhile)
+    with pytest.raises(SystemExit, match="is blocked"):
+        cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--pr", PR, "--yes")
+    assert "blocked" in row(repo) and "✅" not in row(repo)
+
+
+def test_bf6_declining_says_nothing_changed(repo, monkeypatch, capsys):
+    put(repo, "🔵 planned")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: "n")
+    cli(monkeypatch, "accept", "-p", "demo", "--story", "DM-001", "--from-planned", "--evidence", "built by hand")
+    assert "nothing changed" in capsys.readouterr().out and "planned" in row(repo)

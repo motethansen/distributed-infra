@@ -889,6 +889,11 @@ def cmd_accept(a) -> None:
     fpl = bool(getattr(a, "from_planned", False))
     if fip and fpl:
         sys.exit("not accepted: --from-in-progress and --from-planned cannot be combined: a story is either planned or in progress")
+    if fip or fpl:
+        try:                                   # refuse a blocked, cancelled, closed or unknown story before asking GitHub or the owner
+            sf.check_can_close(viz_repo(), a.project, a.story, (a.evidence or a.pr or "").strip() or "x", from_in_progress=fip, from_planned=fpl)
+        except sf.PlanError as e:
+            sys.exit(f"not accepted: {e}")
     parts = []
     if a.pr:
         try:
@@ -910,7 +915,7 @@ def cmd_accept(a) -> None:
     else:
         sys.exit("not accepting: needs your confirmation (run this in a terminal, or pass --yes)")
     if not ok:
-        print("left in review")
+        print("nothing changed" if (fip or fpl) else "left in review")
         return
     try:
         _report(f"{a.story} ACCEPTED", sf.close_story(viz_repo(), a.project, a.story, who, day, "; ".join(parts), from_in_progress=fip, **({"from_planned": True} if fpl else {})))
