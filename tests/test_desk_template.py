@@ -377,3 +377,14 @@ def test_an_unreadable_private_facts_file_is_a_finding_and_the_scan_goes_on(tmp_
     (notes / "desk-facts.md").write_bytes(b"- caf\xe9 \xff\xfe broken\n")
     found = dt.check(tmp_path / "desks", fields=f, repos=repos, template=TPL, today=date(2026, 12, 18), facts_root=tmp_path / "notes")
     assert [(x.project, x.kind) for x in found] == [("demo", "unreadable")]
+
+
+@pytest.mark.parametrize("field,extra", [("reviewed", {"reviewed": "soon"}), ("merge_since", {"merge": "standing", "merge_since": "later"})])
+def test_a_bad_date_in_the_fields_is_a_finding_and_the_scan_goes_on(tmp_path, field, extra):
+    good = _tmp_fields()["demo"]
+    f = {"demo": {**good, **extra}, "second": dict(good)}
+    repos = {**REPOS, "second": "r2"}
+    dt.write(tmp_path, "second", fields=f, repos=repos, template=TPL)
+    found = dt.check(tmp_path, fields=f, repos=repos, template=TPL, today=date(2026, 12, 18))
+    assert [(x.project, x.kind) for x in found if x.project == "demo"] == [("demo", "no_entry")]
+    assert not [x for x in found if x.project == "second"]

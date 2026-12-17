@@ -100,7 +100,10 @@ def _day(v) -> date:
         return v.date()
     if isinstance(v, date):
         return v
-    return date.fromisoformat(str(v))
+    try:
+        return date.fromisoformat(str(v))
+    except ValueError as e:
+        raise DeskError(f"'{v}' is not a date (use YYYY-MM-DD)") from e
 
 
 # ── the rules that depend on the project ─────────────────────────────────────
@@ -213,7 +216,11 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
                 changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))
                 how = f"{changed} lines; {_first_differences(want, have)}" if changed else "line endings or trailing whitespace only"
                 found.append(Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {how}"))
-        age = (today - _day(f["reviewed"])).days
+        try:
+            age = (today - _day(f["reviewed"])).days
+        except DeskError as e:
+            found.append(Finding(name, "no_entry", f"reviewed: {e}"))
+            continue
         if age > STALE_AFTER_DAYS:
             found.append(Finding(name, "stale_fields", f"its fields in config/desk/projects.yaml were last reviewed {f['reviewed']} ({age} days ago); read them against reality and update `reviewed`"))
     # a project the fleet knows but the desk list does not
