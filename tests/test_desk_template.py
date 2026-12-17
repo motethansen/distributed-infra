@@ -87,7 +87,7 @@ def test_a_project_without_stripe_says_to_ask_and_n_agents_has_no_invented_app_v
 
 
 def test_the_shared_body_is_identical_in_every_desk():
-    bodies = {dt.render(n).split("# Shared desk rules", 1)[1].replace(f"-p {n}`", "-p <p>`") for n in DESKS}
+    bodies = {re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", "<p>", dt.render(n).split("# Shared desk rules", 1)[1]) for n in DESKS}
     assert len(bodies) == 1
 
 
@@ -329,3 +329,19 @@ def test_the_standing_merge_permission_is_stated_directly():
 def test_the_template_examples_use_no_real_story_ids_of_other_projects():
     t = dt.TEMPLATE.read_text(encoding="utf-8")
     assert not re.search(r"\b(WD|BA|ST|CF|AT|MB|VZ)-\d{2,4}\b", t)
+
+
+def test_a_directory_named_claude_md_is_a_finding_not_a_crash_and_write_refuses_it(tmp_path):
+    f = _tmp_fields()
+    (tmp_path / "scrum-desk-demo" / "CLAUDE.md").mkdir(parents=True)
+    found = dt.check(tmp_path, fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18))
+    assert [x.kind for x in found] == ["not_a_file"]
+    with pytest.raises(dt.DeskError, match="not a regular file"):
+        dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+
+
+def test_the_close_example_and_the_cleanup_lookup_are_scoped_to_the_project():
+    for n in DESKS:
+        t = dt.render(n)
+        assert f"`/close {n} <sprint> <story>`" in t and f"`dis-agent review -p {n}` or the task list" in t
+        assert "/close distributed-infra 1" not in t or n == "distributed-infra"

@@ -41,7 +41,7 @@ class DeskError(ValueError):
 @dataclass(frozen=True)
 class Finding:
     project: str
-    kind: str          # missing | drifted | stale_fields | orphan_desk | no_entry
+    kind: str          # missing | drifted | symlink | not_a_file | stale_fields | orphan_desk | no_entry
     detail: str
 
     def line(self) -> str:
@@ -187,6 +187,8 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
             continue
         if path.is_symlink() or (desks_root / folder).is_symlink():
             found.append(Finding(name, "symlink", f"{folder}/CLAUDE.md is (or sits in) a symbolic link; a desk must be a plain file in its own folder"))
+        elif path.exists() and not path.is_file():
+            found.append(Finding(name, "not_a_file", f"{folder}/CLAUDE.md exists but is not a regular file"))
         elif not path.exists():
             found.append(Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`"))
         else:
@@ -243,8 +245,8 @@ def write(desks_root: Path, project: str, *, fields: dict | None = None, repos: 
     if folder.is_symlink() or folder.resolve().parent != desks_root.resolve():
         raise DeskError(f"{folder} is a symbolic link or outside {desks_root}; not writing")
     path = folder / "CLAUDE.md"
-    if path.is_symlink():
-        raise DeskError(f"{path} is a symbolic link; not writing")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise DeskError(f"{path} is a symbolic link or not a regular file; not writing")
     if path.exists():
         old = path.read_bytes()
         if old == text.encode("utf-8"):
