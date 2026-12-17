@@ -8,7 +8,7 @@ no longer true for one product, a merge rule the owner had since relaxed, "writt
   config/scrum_projects.yaml       the repo URL of each project (already tracked)
 
 `render(project)` gives the file a desk must contain. `check()` compares every desk folder with it and also reports a desk folder nobody owns,
-a project with no desk entry, and fields nobody has reviewed for a while. Nothing here writes outside the desks root, and `write()` keeps the old file as CLAUDE.md.previous.
+a project with no desk entry, and fields nobody has reviewed for a while. Nothing here writes outside the desks root, and `write()` keeps the old file as CLAUDE.md.previous (never overwriting an earlier backup).
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ STALE_AFTER_DAYS = 60
 NO_VANTAGE_URL = "the Scrum page of Vantage on the mac-mini (ask the owner for its address; it is not written in this public repo)"
 
 _PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
+_PROJECT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_FOLDER = re.compile(r"^scrum-desk(-[a-z0-9][a-z0-9._-]{0,63})?$")
 
 
 class DeskError(ValueError):
@@ -51,11 +53,15 @@ def load_fields(path: Path = FIELDS) -> dict:
     defaults, projects = data.get("defaults") or {}, data.get("projects") or {}
     out = {}
     for name, f in projects.items():
+        if not _PROJECT.match(str(name)):
+            raise DeskError(f"'{name}' is not a valid project name in {path.name}")
         f = dict(f or {})
         if f.get("desk") == "none":
             out[name] = {"desk": "none"}
             continue
         merged = {**defaults, **f}
+        if merged.get("folder") and not _FOLDER.match(str(merged["folder"])):
+            raise DeskError(f"{name}: folder '{merged['folder']}' must be scrum-desk or scrum-desk-<name> (no path)")
         out[name] = merged
     return out
 
@@ -63,6 +69,16 @@ def load_fields(path: Path = FIELDS) -> dict:
 def load_repos(path: Path = SCRUM_PROJECTS) -> dict[str, str]:
     cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     return {n: (p or {}).get("repo", "") for n, p in (cfg.get("projects") or {}).items()}
+
+
+def private_facts(project: str, facts_root: Path | None) -> list[str]:
+    """The "- fact" lines of <facts_root>/<project>/desk-facts.md (private planning notes), when that file exists."""
+    if not facts_root or not _PROJECT.match(project):
+        return []
+    f = facts_root / project / "desk-facts.md"
+    if not f.is_file() or f.is_symlink():
+        return []
+    return [ln[2:].strip() for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("- ") and ln[2:].strip()]
 
 
 def desk_folder_name(project: str, fields: dict) -> str:
@@ -108,7 +124,8 @@ def merge_rule(f: dict) -> str:
 
 # ── render ───────────────────────────────────────────────────────────────────
 
-def render(project: str, fields: dict | None = None, repos: dict | None = None, template: str | None = None, *, vantage: str | None = None) -> str:
+def render(project: str, fields: dict | None = None, repos: dict | None = None, template: str | None = None, *, vantage: str | None = None,
+           facts_root: Path | None = None) -> str:
     fields = fields if fields is not None else load_fields()
     repos = repos if repos is not None else load_repos()
     if project not in fields or fields[project].get("desk") == "none":
@@ -119,7 +136,7 @@ def render(project: str, fields: dict | None = None, repos: dict | None = None, 
             raise DeskError(f"{project}: field '{need}' is missing in config/desk/projects.yaml")
     if not repos.get(project):
         raise DeskError(f"{project} has no repo in config/scrum_projects.yaml")
-    facts = "\n".join(f"- {x}" for x in (f.get("facts") or [])) or "- (none recorded)"
+    facts = "\n".join(f"- {x}" for x in [*(f.get("facts") or []), *private_facts(project, facts_root)]) or "- (none recorded)"
     values = {"title": f["title"], "project": project, "repo": repos[project], "source_folder": f["source_folder"],
               "reviewed": _day(f["reviewed"]).isoformat(), "facts": facts, "stripe_rule": stripe_rule(f), "merge_rule": merge_rule(f),
               "vantage": (vantage or "").strip() or NO_VANTAGE_URL}
@@ -149,7 +166,7 @@ def _first_differences(want: str, have: str, n: int = 4) -> str:
 
 
 def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = None, template: str | None = None,
-          today: date | None = None, vantage: str | None = None) -> list[Finding]:
+          today: date | None = None, vantage: str | None = None, facts_root: Path | None = None) -> list[Finding]:
     fields = fields if fields is not None else load_fields()
     repos = repos if repos is not None else load_repos()
     today = today or date.today()
@@ -162,17 +179,21 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
         owned.add(folder)
         path = desks_root / folder / "CLAUDE.md"
         try:
-            want = render(name, fields, repos, template, vantage=vantage)
+            want = render(name, fields, repos, template, vantage=vantage, facts_root=facts_root)
         except DeskError as e:
             found.append(Finding(name, "no_entry", str(e)))
             continue
-        if not path.exists():
+        if path.is_symlink() or (desks_root / folder).is_symlink():
+            found.append(Finding(name, "symlink", f"{folder}/CLAUDE.md is (or sits in) a symbolic link; a desk must be a plain file in its own folder"))
+        elif not path.exists():
             found.append(Finding(name, "missing", f"{folder}/CLAUDE.md does not exist; run `scripts/desk_gen.py --write --only {name}`"))
         else:
-            have = path.read_text(encoding="utf-8")
-            if have != want:
+            raw = path.read_bytes()
+            have = raw.decode("utf-8", errors="replace")
+            if raw != want.encode("utf-8"):
                 changed = sum(1 for ln in difflib.unified_diff(have.splitlines(), want.splitlines(), n=0, lineterm="") if ln[:1] in "+-" and ln[:3] not in ("+++", "---"))
-                found.append(Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {changed} lines; {_first_differences(want, have)}"))
+                how = f"{changed} lines; {_first_differences(want, have)}" if changed else "line endings or trailing whitespace only"
+                found.append(Finding(name, "drifted", f"{folder}/CLAUDE.md differs from the template in {how}"))
         age = (today - _day(f["reviewed"])).days
         if age > STALE_AFTER_DAYS:
             found.append(Finding(name, "stale_fields", f"its fields in config/desk/projects.yaml were last reviewed {f['reviewed']} ({age} days ago); read them against reality and update `reviewed`"))
@@ -188,20 +209,35 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
     return found
 
 
+def _backup_name(folder: Path) -> Path:
+    """CLAUDE.md.previous, or the first CLAUDE.md.previous-N that is free: an earlier backup is never overwritten."""
+    p = folder / "CLAUDE.md.previous"
+    n = 1
+    while p.exists() or p.is_symlink():
+        n += 1
+        p = folder / f"CLAUDE.md.previous-{n}"
+    return p
+
+
 def write(desks_root: Path, project: str, *, fields: dict | None = None, repos: dict | None = None, template: str | None = None,
-          vantage: str | None = None) -> str:
-    """Write the desk's CLAUDE.md. A different existing file is kept as CLAUDE.md.previous. Returns 'created', 'updated' or 'unchanged'."""
+          vantage: str | None = None, facts_root: Path | None = None) -> str:
+    """Write the desk's CLAUDE.md. A different existing file is kept as CLAUDE.md.previous (or -2, -3 ...). Returns 'created', 'updated' or 'unchanged'.
+    Refuses a folder that is a symbolic link or that would sit outside the desks root."""
     fields = fields if fields is not None else load_fields()
-    text = render(project, fields, repos, template, vantage=vantage)
+    text = render(project, fields, repos, template, vantage=vantage, facts_root=facts_root)
     folder = desks_root / desk_folder_name(project, fields)
+    if folder.is_symlink() or folder.resolve().parent != desks_root.resolve():
+        raise DeskError(f"{folder} is a symbolic link or outside {desks_root}; not writing")
     path = folder / "CLAUDE.md"
+    if path.is_symlink():
+        raise DeskError(f"{path} is a symbolic link; not writing")
     if path.exists():
-        old = path.read_text(encoding="utf-8")
-        if old == text:
+        old = path.read_bytes()
+        if old == text.encode("utf-8"):
             return "unchanged"
-        (folder / "CLAUDE.md.previous").write_text(old, encoding="utf-8")
-        path.write_text(text, encoding="utf-8")
+        _backup_name(folder).write_bytes(old)
+        path.write_bytes(text.encode("utf-8"))
         return "updated"
     folder.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
     return "created"

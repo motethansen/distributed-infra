@@ -57,6 +57,8 @@ def test_the_public_files_hold_no_ip_address_account_id_or_secret_shape():
         t = p.read_text(encoding="utf-8")
         assert not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", t), p.name
         assert not re.search(r"acct_[A-Za-z0-9]|sk_(live|test)_|n-swarm", t), p.name
+        # product plans, unannounced brands, hostnames and sign-in coupling belong in the private notes (desk-facts.md), not here
+        assert not re.search(r"budgetcanvas|simagent|namebright|issuer|api\.[a-z]+\.(vizneo|asia)|VZ-018", t, re.I), p.name
 
 
 def test_the_drifted_claims_are_gone():
@@ -207,3 +209,85 @@ def test_cli_write_only_one_desk(tmp_path, capsys):
     assert (tmp_path / "scrum-desk-winedragons" / "CLAUDE.md").exists() and not (tmp_path / "scrum-desk-molbot").exists()
     with pytest.raises(SystemExit, match="no desk entry"):
         desk_gen.main(["--write", "--only", "academictool-app", "--desks-root", str(tmp_path)])
+
+
+# ---- review hardening: paths, symlinks, bytes, backups, private facts, merge wording
+
+def test_a_folder_that_would_leave_the_desks_root_is_refused_when_the_fields_load(tmp_path):
+    for bad in ("../x", "/etc", "scrum-desk/../../x", "other-name"):
+        f = tmp_path / "p.yaml"
+        f.write_text(f"projects:\n  demo:\n    folder: '{bad}'\n    title: T\n")
+        with pytest.raises(dt.DeskError, match="must be scrum-desk"):
+            dt.load_fields(f)
+    f.write_text("projects:\n  '../evil':\n    title: T\n")
+    with pytest.raises(dt.DeskError, match="not a valid project name"):
+        dt.load_fields(f)
+
+
+def test_write_refuses_a_symlinked_folder_or_file(tmp_path):
+    f = _tmp_fields()
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (tmp_path / "scrum-desk-demo").symlink_to(real)
+    with pytest.raises(dt.DeskError, match="symbolic link"):
+        dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    assert list(real.iterdir()) == []
+    (tmp_path / "scrum-desk-demo").unlink()
+    (tmp_path / "scrum-desk-demo").mkdir()
+    target = tmp_path / "victim.txt"
+    target.write_text("keep me")
+    (tmp_path / "scrum-desk-demo" / "CLAUDE.md").symlink_to(target)
+    with pytest.raises(dt.DeskError, match="symbolic link"):
+        dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    assert target.read_text() == "keep me"
+
+
+def test_check_flags_a_symlinked_desk_even_when_the_text_matches(tmp_path):
+    f = _tmp_fields()
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "CLAUDE.md").write_text(dt.render("demo", f, REPOS, TPL))
+    (tmp_path / "scrum-desk-demo").symlink_to(real)
+    assert [x.kind for x in dt.check(tmp_path, fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18))] == ["symlink"]
+
+
+def test_a_crlf_only_difference_is_drift(tmp_path):
+    f = _tmp_fields()
+    dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    p = tmp_path / "scrum-desk-demo" / "CLAUDE.md"
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    found = dt.check(tmp_path, fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18))
+    assert [x.kind for x in found] == ["drifted"] and "line endings" in found[0].detail
+
+
+def test_an_earlier_backup_is_never_overwritten(tmp_path):
+    f = _tmp_fields()
+    dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    p = tmp_path / "scrum-desk-demo" / "CLAUDE.md"
+    for n in (1, 2, 3):
+        p.write_text(f"hand made {n}\n")
+        assert dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL) == "updated"
+    d = tmp_path / "scrum-desk-demo"
+    assert (d / "CLAUDE.md.previous").read_text() == "hand made 1\n"
+    assert (d / "CLAUDE.md.previous-2").read_text() == "hand made 2\n" and (d / "CLAUDE.md.previous-3").read_text() == "hand made 3\n"
+
+
+def test_private_facts_are_appended_when_the_notes_file_exists_and_part_of_the_check(tmp_path):
+    f = _tmp_fields()
+    facts = tmp_path / "notes" / "demo"
+    facts.mkdir(parents=True)
+    (facts / "desk-facts.md").write_text("# private\n- A private fact.\nnot a bullet\n- Another.\n")
+    out = dt.render("demo", f, REPOS, TPL, facts_root=tmp_path / "notes")
+    assert "- A fact.\n- A private fact.\n- Another." in out and "not a bullet" not in out
+    assert "A private fact" not in dt.render("demo", f, REPOS, TPL)
+    desks = tmp_path / "desks"
+    desks.mkdir()
+    dt.write(desks, "demo", fields=f, repos=REPOS, template=TPL)          # written without the private facts
+    found = dt.check(desks, fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18), facts_root=tmp_path / "notes")
+    assert [x.kind for x in found] == ["drifted"]
+
+
+def test_the_template_follows_the_merge_policy_instead_of_saying_merging_is_never_the_agents():
+    t = dt.render("winedragons")
+    assert "never yours" not in t and "merge rule above" in t
+    assert "A story built outside the fleet has no tasks to check" in t

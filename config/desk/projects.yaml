@@ -1,7 +1,9 @@
 # Per-project fields for the scrum desks (generated CLAUDE.md files). Tracked in a PUBLIC repo: no secrets, no IPs, no host names,
 # no private product detail. The repo URL comes from config/scrum_projects.yaml; everything else is here.
 #
-# Keep only facts that do not change often. What is happening now is not written in a desk: `dis-agent next -p <project>` says it.
+# Keep only facts that do not change often. Product plans, brands not yet public, hostnames, sign-in coupling and deployment detail do NOT belong
+# here (this repo is public): put them in vizneoprojects/<project>/desk-facts.md (a "- fact" line each); the generator appends that file when it is
+# there (--facts-root, default <desks root>/vizneoprojects). What is happening now is not written in a desk: `dis-agent next -p <project>` says it.
 # `reviewed` is the day someone last read these fields against reality; `scripts/desk_gen.py --check` flags a project not reviewed for 60 days.
 #
 #   folder         the desk folder next to the repos (default scrum-desk-<project>)
@@ -24,23 +26,17 @@ projects:
     title: AcademicTool
     source_folder: "~/Projects/github/academictool"
     stripe_app: academictool
-    facts:
-      - "Shared Stripe public details are account-wide. The academic-tool.com sprint 10 step H-3 (a public support address) conflicts with that: decide a neutral support address first."
   academictool-app:
     desk: none
   budgetapp:
     title: BudgetApp
     source_folder: "~/Projects/github/Vizneo/budgetapp"
     stripe_app: budgetapp
-    facts:
-      - "The user-facing brand is BudgetCanvas on budgetcanvas.app (owner, 2026-11-14: only the domain names and branding change). Repo, desk project, database, container, package, bundle id and Stripe `app=budgetapp` stay."
-      - "The sign-in issuer https://api.budgetapp.vizneo.com stays unchanged (SimTrader signs members in with it). It and the web app host must never redirect."
   cheersfriends:
     title: CheersFriends
     source_folder: "~/Projects/github/Vizneo/cheersfriends_cc"
     stripe_app: cheers
     facts:
-      - "Domain cheersfriends.com (DNS at Namebright, not Cloudflare)."
       - "`backend/` and `webfrontend/` are dead code: read the sprint file first."
   distributed-infra:
     title: Distributed infra
@@ -56,8 +52,7 @@ projects:
     source_folder: "~/Projects/github/molbot (mac-mini: ~/Projects/molbot)"
     stripe: none
     facts:
-      - "An agent module that explores the internet on topics the owner defines, writes brief market-situation reports for the SimTrader agents and drafts small finance articles for the owner's blog."
-      - "Build our own module: do NOT install Moltbot or OpenClaw, and make no contact with moltbook.com or its mirrors."
+      - "Make no contact with moltbook.com or its mirrors."
       - "Reports are never buy or sell advice. No holdings, accounts or personal data ever enter a prompt or a report. Articles are drafts that become a pull request the owner merges."
       - "Do not rename the repo or the desk project without the owner's say."
   motethansen:
@@ -70,23 +65,19 @@ projects:
     title: n-agents
     source_folder: "~/Projects/github/n-agents (mac-mini: ~/Projects/n-agents)"
     facts:
-      - "Private repo. Do not rename the repo or the desk project without the owner's say."
-      - "When billing is built it needs its own Stripe `app` value, webhook endpoint and statement descriptor (DI-084)."
+      - "Do not rename the repo or the desk project without the owner's say."
   simtrader:
     title: SimTrader
     source_folder: "~/Projects/github/simtrader"
     stripe_app: simtrader
     facts:
-      - "The user-facing brand is SimAgent on simagent.trade (owner, 2026-11-14: only the domain names and branding change). Repo, package `tradingplatform`, database, Worker names, KV and Stripe `app=simtrader` stay."
       - "It is a trading product. User-facing wording says simulation only, no orders are placed, general information and not advice. Never use \"advisor\", \"AI trades for you\", \"execute\" or \"returns\" in copy."
-      - "Sign-in uses BudgetApp's issuer. Only add origins, CORS entries and redirect URIs, never remove old ones."
   urbanlife:
     title: UrbanLife
     source_folder: "~/Projects/github/Vizneo/urbanlife_works"
     stripe_app: urbanlife
     facts:
       - "Isolated project: separate repo, deployed by hand. Never pass `--approved` unless he says in that message that he approves this project."
-      - "Domain urbanlife.works."
   vantage:
     title: Vantage
     source_folder: "~/Projects/github/techstartups/service-monitor"
@@ -98,7 +89,7 @@ projects:
     source_folder: "(no clone on the MacBook; verify the GitLab remote before cloning)"
     stripe: none
     facts:
-      - "Deployed by hand as a Cloudflare Worker; only the MacBook can deploy it (VZ-018)."
+      - "Deployed by hand as a Cloudflare Worker."
   winedragons:
     title: WineDragons
     source_folder: "~/Projects/github/Vizneo/winedragons_asia"
@@ -107,5 +98,4 @@ projects:
     merge: standing
     merge_since: 2026-11-28
     facts:
-      - "Domain winedragons.asia (API api.winedragons.asia)."
       - "Every agent reads the repo's CLAUDE.md first and never works in the main clone: use `git worktree add ~/wt-<story> -b <branch> origin/main`."
