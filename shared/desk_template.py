@@ -13,7 +13,9 @@ a project with no desk entry, and fields nobody has reviewed for a while. Nothin
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -116,9 +118,9 @@ def merge_rule(f: dict) -> str:
         since = f.get("merge_since")
         if not since:
             raise DeskError("merge: standing needs merge_since (the day the owner allowed it)")
-        return (f"Agents never merge or deploy on their own initiative. The owner has allowed merge and deploy for this project since {_day(since).isoformat()}, "
-                "only when CI is green and an independent review (a different agent from the author) has approved. "
-                "Production migrations still need the owner's explicit go. Outside that, merging and deploying are the owner's, on his explicit go.")
+        return (f"Agents may merge and deploy this project, by the owner's standing permission of {_day(since).isoformat()}, only when CI is green and an independent review "
+                "(a different agent from the author) has approved. Production migrations still need the owner's explicit go. "
+                "In every other case merging and deploying are the owner's, on his explicit go.")
     return "Agents never merge, deploy or run production migrations. They are the owner's, on his explicit go."
 
 
@@ -204,9 +206,21 @@ def check(desks_root: Path, *, fields: dict | None = None, repos: dict | None = 
     # a desk folder nobody owns
     if desks_root.is_dir():
         for d in sorted(desks_root.glob("scrum-desk*")):
-            if d.is_dir() and d.name not in owned:
+            if (d.is_dir() or d.is_symlink()) and d.name not in owned:
                 found.append(Finding(d.name, "orphan_desk", "is a desk folder with no entry in config/desk/projects.yaml"))
     return found
+
+
+def _write_atomically(path: Path, data: bytes) -> None:
+    """Write a NEW file and rename it over the old one: other hard links to the old file keep their content."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".desk-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _backup_name(folder: Path) -> Path:
@@ -235,9 +249,9 @@ def write(desks_root: Path, project: str, *, fields: dict | None = None, repos: 
         old = path.read_bytes()
         if old == text.encode("utf-8"):
             return "unchanged"
-        _backup_name(folder).write_bytes(old)
-        path.write_bytes(text.encode("utf-8"))
+        _write_atomically(_backup_name(folder), old)
+        _write_atomically(path, text.encode("utf-8"))
         return "updated"
     folder.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    _write_atomically(path, text.encode("utf-8"))
     return "created"

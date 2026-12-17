@@ -56,9 +56,9 @@ def test_the_public_files_hold_no_ip_address_account_id_or_secret_shape():
     for p in (dt.TEMPLATE, dt.FIELDS):
         t = p.read_text(encoding="utf-8")
         assert not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", t), p.name
-        assert not re.search(r"acct_[A-Za-z0-9]|sk_(live|test)_|n-swarm", t), p.name
-        # product plans, unannounced brands, hostnames and sign-in coupling belong in the private notes (desk-facts.md), not here
-        assert not re.search(r"budgetcanvas|simagent|namebright|issuer|api\.[a-z]+\.(vizneo|asia)|VZ-018", t, re.I), p.name
+        assert not re.search(r"acct_[A-Za-z0-9]|sk_(live|test)_", t), p.name
+        # product plans, hostnames and sign-in coupling belong in the private notes (desk-facts.md), not here
+        assert not re.search(r"issuer|\bapi\.[a-z0-9-]+\.[a-z]+|https?://(?!github\.com|gitlab\.com)", t, re.I), p.name
 
 
 def test_the_drifted_claims_are_gone():
@@ -72,7 +72,7 @@ def test_the_drifted_claims_are_gone():
 def test_winedragons_has_its_own_stripe_account_and_the_standing_merge_permission():
     t = dt.render("winedragons")
     assert "One Stripe account (the VizNeo account)" not in t and "its own Stripe account" in t and "`winedragons`" in t
-    assert "since 2026-11-28" in t and "independent review" in t and "Production migrations still need the owner's explicit go" in t
+    assert "standing permission of 2026-11-28" in t and "independent review" in t and "Production migrations still need the owner's explicit go" in t
 
 
 def test_other_projects_keep_the_default_merge_rule_and_the_shared_stripe_rule():
@@ -87,7 +87,7 @@ def test_a_project_without_stripe_says_to_ask_and_n_agents_has_no_invented_app_v
 
 
 def test_the_shared_body_is_identical_in_every_desk():
-    bodies = {dt.render(n).split("# Shared desk rules", 1)[1] for n in DESKS}
+    bodies = {dt.render(n).split("# Shared desk rules", 1)[1].replace(f"-p {n}`", "-p <p>`") for n in DESKS}
     assert len(bodies) == 1
 
 
@@ -291,3 +291,36 @@ def test_the_template_follows_the_merge_policy_instead_of_saying_merging_is_neve
     t = dt.render("winedragons")
     assert "never yours" not in t and "merge rule above" in t
     assert "A story built outside the fleet has no tasks to check" in t
+
+
+def test_a_hard_linked_desk_file_is_replaced_not_truncated(tmp_path):
+    f = _tmp_fields()
+    dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    p = tmp_path / "scrum-desk-demo" / "CLAUDE.md"
+    p.write_text("hand made\n")
+    other = tmp_path / "other-link.txt"
+    other.hardlink_to(p)
+    dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    assert other.read_text() == "hand made\n" and "hand made" not in p.read_text()
+    assert not list((tmp_path / "scrum-desk-demo").glob(".desk-*.tmp"))
+
+
+def test_a_dangling_desk_symlink_is_an_orphan(tmp_path):
+    f = _tmp_fields()
+    dt.write(tmp_path, "demo", fields=f, repos=REPOS, template=TPL)
+    (tmp_path / "scrum-desk-ghost").symlink_to(tmp_path / "nowhere")
+    found = dt.check(tmp_path, fields=f, repos=REPOS, template=TPL, today=date(2026, 12, 18))
+    assert [(x.project, x.kind) for x in found] == [("scrum-desk-ghost", "orphan_desk")]
+
+
+def test_a_project_desk_never_tells_the_session_to_run_an_estate_wide_command():
+    for n in DESKS:
+        t = dt.render(n)
+        assert "`dis-agent scrum`" not in t.split("# Shared desk rules", 1)[1].replace("do not run `dis-agent scrum`", "") and "dis-agent status`" not in t
+        assert f"`dis-agent next -p {n}`" in t and f"`dis-agent review -p {n}`" in t
+
+
+def test_the_standing_merge_permission_is_stated_directly():
+    t = dt.render("winedragons")
+    assert "Agents may merge and deploy this project, by the owner's standing permission of 2026-11-28" in t
+    assert "on their own initiative" not in t

@@ -56,7 +56,7 @@ projects:
       - "Reports are never buy or sell advice. No holdings, accounts or personal data ever enter a prompt or a report. Articles are drafts that become a pull request the owner merges."
       - "Do not rename the repo or the desk project without the owner's say."
   motethansen:
-    title: motethansen.com
+    title: Personal site
     source_folder: "~/Projects/github/motethansen-site"
     stripe: none
     facts:
@@ -85,7 +85,7 @@ projects:
     facts:
       - "The live Vantage service runs from `~/Projects/service-monitor` on the mac-mini: never edit or check out branches there. Stories are built in `~/Projects/service-monitor-stories`."
   vizneo:
-    title: vizneo.com
+    title: Company site
     source_folder: "(no clone on the MacBook; verify the GitLab remote before cloning)"
     stripe: none
     facts:
