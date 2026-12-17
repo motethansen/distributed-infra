@@ -316,7 +316,7 @@ def test_a_dangling_desk_symlink_is_an_orphan(tmp_path):
 def test_a_project_desk_never_tells_the_session_to_run_an_estate_wide_command():
     for n in DESKS:
         t = dt.render(n)
-        assert "`dis-agent scrum`" not in t.split("# Shared desk rules", 1)[1].replace("do not run `dis-agent scrum`", "") and "dis-agent status`" not in t
+        assert "`dis-agent scrum`" not in t.split("# Shared desk rules", 1)[1].replace("do not run `dis-agent scrum`", "") and "dis-agent status`" not in t and "dis-agent roles`" not in t
         assert f"`dis-agent next -p {n}`" in t and f"`dis-agent review -p {n}`" in t
 
 
@@ -324,3 +324,8 @@ def test_the_standing_merge_permission_is_stated_directly():
     t = dt.render("winedragons")
     assert "Agents may merge and deploy this project, by the owner's standing permission of 2026-11-28" in t
     assert "on their own initiative" not in t
+
+
+def test_the_template_examples_use_no_real_story_ids_of_other_projects():
+    t = dt.TEMPLATE.read_text(encoding="utf-8")
+    assert not re.search(r"\b(WD|BA|ST|CF|AT|MB|VZ)-\d{2,4}\b", t)
