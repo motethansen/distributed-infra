@@ -86,9 +86,12 @@ def test_a_project_without_stripe_says_to_ask_and_n_agents_has_no_invented_app_v
     assert "not chosen yet" in dt.render("n-agents")
 
 
-def test_the_shared_body_is_identical_in_every_desk():
-    bodies = {re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", "<p>", dt.render(n).split("# Shared desk rules", 1)[1]) for n in DESKS}
-    assert len(bodies) == 1
+def test_the_shared_body_depends_on_nothing_but_the_project_name_and_the_vantage_address():
+    """Per-project text lives in the header; the body after the marker may only vary by {{project}} and {{vantage}}."""
+    body = dt.TEMPLATE.read_text(encoding="utf-8").split("# Shared desk rules", 1)[1]
+    assert set(re.findall(r"\{\{([a-z_]+)\}\}", body)) <= {"project", "vantage"}
+    rendered = {n: dt.render(n, vantage="the board").split("# Shared desk rules", 1)[1] for n in DESKS}
+    assert all(rendered[n] == body.replace("{{project}}", n).replace("{{vantage}}", "the board") for n in DESKS)
 
 
 def test_the_template_defines_the_built_outside_the_fleet_and_the_no_work_folders_cases():
