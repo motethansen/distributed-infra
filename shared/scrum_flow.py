@@ -787,42 +787,73 @@ def _git(repo: Path, *args: str, run=subprocess.run) -> subprocess.CompletedProc
     return run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
 
 
+EDIT_ATTEMPTS = 3      # edit_file: how many times it redoes an edit on a fresher checkout after the remote rejects its push
+
+
 def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create: bool = False) -> dict:
-    """Apply fn(text) -> (new_text, result) to <repo>/<rel>, commit that one file and try to push. A failed push is
-    reported, not fatal: the commit is kept for the next push. Refuses to run over uncommitted changes (a human may be editing)."""
-    from shared import backlog_edit, sprint_edit
+    """Apply fn(text) -> (new_text, result) to <repo>/<rel>, commit that one file and push it.
+
+    The checkout is pulled (rebase) first, so fn sees the remote's latest rows and a new story id is max+1 of THAT text.
+    When the remote rejects the push (another writer got in between), our commit is taken back and the edit is redone
+    on the fresher text, up to EDIT_ATTEMPTS times: a rebase would replay the old edit, and two writers adding a row at
+    the same place would conflict or hand out the same id. A push that still fails after the last attempt is returned
+    (`pushed` False, `push_error`) for the caller to show, with the commit kept locally. A failed pull of an existing
+    remote raises: editing a stale checkout is how a newer row gets overwritten. Refuses to run over uncommitted changes
+    to the file itself (a human may be editing); uncommitted changes to files the remote also changed stop the pull."""
+    from shared import backlog_edit, git_sync, sprint_edit
     path = repo / rel
-    existed = path.exists()
-    if existed:
-        if _git(repo, "status", "--porcelain", "--", rel, run=run).stdout.strip():
-            raise PlanError(f"{path.name} has uncommitted changes (you may be editing it); commit or stash them first")
-        text = path.read_text(encoding="utf-8")
-    elif create:
-        text = ""
-    else:
-        raise PlanError(f"{path} not found; set VIZNEO_REPO to the vizneoprojects checkout")
-    try:
-        new, result = fn(text)
-    except (backlog_edit.BacklogError, sprint_edit.SprintError) as e:
-        raise PlanError(str(e)) from e
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(new, encoding="utf-8")
-    _git(repo, "add", rel, run=run)
-    c = _git(repo, "commit", "-q", "-m", message, "--", rel, run=run)
-    if c.returncode != 0:
-        # put the file back as it was: a row written and staged but never committed would read as done, and a retry would think it was queued
-        _git(repo, "reset", "-q", "HEAD", "--", rel, run=run)
-        mine = path.exists() and path.read_text(encoding="utf-8") == new
-        if mine and existed:
-            path.write_text(text, encoding="utf-8")
-        elif mine:
-            path.unlink(missing_ok=True)
-        # when the file no longer holds exactly what this call wrote, someone saved it meanwhile: leave their version alone
-        raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200]
-                        + ("" if mine else f"; {path.name} was changed by someone else meanwhile and was left as it is"))
-    pushed = _git(repo, "push", "-q", "origin", "HEAD", run=run)
-    return {"result": result, "committed": True, "pushed": pushed.returncode == 0,
-            "push_error": None if pushed.returncode == 0 else (pushed.stderr or "").strip().splitlines()[-1:] or ["push failed"]}
+    syncing = git_sync.has_remote(repo, run=run)
+    for attempt in range(1, EDIT_ATTEMPTS + 1):
+        if syncing and (path.exists() or create):
+            try:
+                git_sync.pull_rebase(repo, run=run)
+            except git_sync.GitSyncError as e:
+                detail = ((e.stderr or str(e)).strip().splitlines() or [str(e)])[-1]
+                raise PlanError(f"could not pull {repo.name} before editing {path.name}: {detail}") from e
+        existed = path.exists()
+        if existed:
+            if _git(repo, "status", "--porcelain", "--", rel, run=run).stdout.strip():
+                raise PlanError(f"{path.name} has uncommitted changes (you may be editing it); commit or stash them first")
+            text = path.read_text(encoding="utf-8")
+        elif create:
+            text = ""
+        else:
+            raise PlanError(f"{path} not found; set VIZNEO_REPO to the vizneoprojects checkout")
+        try:
+            new, result = fn(text)
+        except (backlog_edit.BacklogError, sprint_edit.SprintError) as e:
+            raise PlanError(str(e)) from e
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new, encoding="utf-8")
+        _git(repo, "add", rel, run=run)
+        c = _git(repo, "commit", "-q", "-m", message, "--", rel, run=run)
+        if c.returncode != 0:
+            # put the file back as it was: a row written and staged but never committed would read as done, and a retry would think it was queued
+            _git(repo, "reset", "-q", "HEAD", "--", rel, run=run)
+            mine = path.exists() and path.read_text(encoding="utf-8") == new
+            if mine and existed:
+                path.write_text(text, encoding="utf-8")
+            elif mine:
+                path.unlink(missing_ok=True)
+            # when the file no longer holds exactly what this call wrote, someone saved it meanwhile: leave their version alone
+            raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200]
+                            + ("" if mine else f"; {path.name} was changed by someone else meanwhile and was left as it is"))
+        try:
+            git_sync.push_with_retry(repo, max_attempts=1, run=run)
+            return {"result": result, "committed": True, "pushed": True, "push_error": None}
+        except git_sync.PushFailedError as e:
+            if e.rejected and attempt < EDIT_ATTEMPTS:
+                try:
+                    git_sync.undo_last_commit(repo, rel, existed, run=run)
+                    continue                    # redo the edit on the text the other writer left
+                except git_sync.GitSyncError:
+                    pass                        # could not take the commit back: keep it and report the failed push
+            err = (e.stderr or str(e)).strip().splitlines()[-1:] or ["push failed"]
+            return {"result": result, "committed": True, "pushed": False, "push_error": err}
+        except git_sync.GitSyncError as e:
+            err = (e.stderr or str(e)).strip().splitlines()[-1:] or ["push failed"]
+            return {"result": result, "committed": True, "pushed": False, "push_error": err}
+    raise PlanError(f"could not edit {path.name}")     # unreachable: the last attempt always returns
 
 
 def edit_backlog(repo: Path, project: str, fn, message: str, run=subprocess.run) -> dict:
