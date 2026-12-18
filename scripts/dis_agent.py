@@ -23,6 +23,7 @@
   dis-agent responses [--no-consume|--consume [ID]]            pending owner responses under their board item; consumed after display on a terminal only (--no-consume peeks; --consume opts in when piping)
   dis-agent review                                the review queue: each waiting story with its sprint, PRs and the exact command to confirm it
   dis-agent accept -p PROJ --story ID --pr URL    confirm a story the fleet did not build (GitHub must show the PR merged), or --evidence "..."
+                                                  (add --from-planned when nothing ever ran for it: it was built outside the fleet)
   dis-agent review -p PROJ -s SPR                 sprint review: what ran, validation, PRs to look at, what is stuck
   dis-agent review -p PROJ -s SPR --story ID      the story's WHOLE review (verdict + every finding); --rerun --where <path> --machine M [--as AGENT] for a fresh one (AGENT hands it over when the default reviewer stalls)
   dis-agent validate -p PROJ -s SPR --story ID    run the independent tester (agy) on a story; --branch main when it is already merged
@@ -874,6 +875,8 @@ def _warn_running_fleet_task(project: str, story_ids: set[str]) -> None:
 
 
 FROM_IP_HELP = "owner states the work is finished although the run never reached review; needs --pr or --evidence"
+FROM_PLANNED_HELP = ("owner states the story was built outside the fleet, so it is still 'planned' and nothing ran for it; "
+                     "needs --pr (GitHub must show it merged) or --evidence. Recorded as 'built outside the fleet: ...'")
 
 
 def cmd_accept(a) -> None:
@@ -883,9 +886,19 @@ def cmd_accept(a) -> None:
     if not a.pr and not (a.evidence or "").strip():
         sys.exit("accepting needs evidence: --pr <url of a MERGED pull request> or --evidence \"what you verified\"")
     fip = bool(getattr(a, "from_in_progress", False))
+    fpl = bool(getattr(a, "from_planned", False))
+    if fip and fpl:
+        sys.exit("not accepted: --from-in-progress and --from-planned cannot be combined: a story is either planned or in progress")
+    if fip or fpl:
+        try:                                   # refuse a blocked, cancelled, closed or unknown story before asking GitHub or the owner
+            sf.check_can_close(viz_repo(), a.project, a.story, (a.evidence or a.pr or "").strip() or "x", from_in_progress=fip, from_planned=fpl)
+        except sf.PlanError as e:
+            sys.exit(f"not accepted: {e}")
     parts = []
     if a.pr:
         try:
+            if fpl:
+                sf.check_pr_in_repo(a.pr, a.project, projects_cfg())
             m = sf.verify_pr_merged(a.pr)
         except sf.PlanError as e:
             sys.exit(f"not accepted: {e}")
@@ -893,7 +906,7 @@ def cmd_accept(a) -> None:
         print(f"  GitHub confirms: {a.pr} is merged ({m['merged_at']}): {m['title'][:80]}")
     if (a.evidence or "").strip():
         parts.append(a.evidence.strip())
-    if fip:
+    if fip or fpl:
         _warn_running_fleet_task(a.project, {a.story})
     if a.yes:
         ok = True
@@ -902,10 +915,10 @@ def cmd_accept(a) -> None:
     else:
         sys.exit("not accepting: needs your confirmation (run this in a terminal, or pass --yes)")
     if not ok:
-        print("left in review")
+        print("nothing changed" if (fip or fpl) else "left in review")
         return
     try:
-        _report(f"{a.story} ACCEPTED", sf.close_story(viz_repo(), a.project, a.story, who, day, "; ".join(parts), from_in_progress=fip))
+        _report(f"{a.story} ACCEPTED", sf.close_story(viz_repo(), a.project, a.story, who, day, "; ".join(parts), from_in_progress=fip, **({"from_planned": True} if fpl else {})))
     except sf.PlanError as e:
         sys.exit(f"not accepted: {e}")
     n = sf.find_sprint_of(viz_repo(), a.project, a.story)
@@ -924,13 +937,20 @@ def cmd_queue_story(a) -> None:
     if not text:
         sys.exit("queue-story needs --text (the suggestion the owner confirmed)")
     marker = f"(response #{a.response})" if a.response else None
+    built_pr = (getattr(a, "built_pr", None) or "").strip()
     path = viz_repo() / a.project / "product-backlog.md"
     if marker and path.exists() and marker in path.read_text(encoding="utf-8"):
         print(f"  already queued: {marker} is in {a.project}/product-backlog.md, nothing added")
+        if built_pr:
+            print("  to close that story as built outside the fleet: dis-agent accept -p "
+                  f"{a.project} --story <its ID> --from-planned --pr {built_pr}")
         return
     title = scrum_responses.team_story_title(text, a.source)
     ev = (f"queued from {who}'s confirm of {a.source or 'a board suggestion'} on {day} {marker or ''}: "
           f"{scrum_responses.clean(text, 500)}").replace("  ", " ")
+    if built_pr:
+        _queue_built_story(a, who, day, title, ev, built_pr)
+        return
     try:
         r = sf.edit_backlog(viz_repo(), a.project, lambda t: backlog_edit.add_story(t, title, evidence=ev),
                             f"{a.project}: story queued for the team from {who}'s confirm of {a.source or 'a board suggestion'} (dis-agent)")
@@ -938,6 +958,32 @@ def cmd_queue_story(a) -> None:
         sys.exit(f"not queued: {e}")
     print(f"  queued {r['result']}: {title}")
     _report(f"{r['result']} queued for the team", r)
+
+
+def _queue_built_story(a, who: str, day: str, title: str, queued_evidence: str, pr: str) -> None:
+    """queue-story --built-pr: the request is already built and merged. GitHub must show the PR merged (checked, not trusted); the
+    owner confirms; the row is added and closed in one commit as 'built outside the fleet'."""
+    try:
+        sf.check_pr_in_repo(pr, a.project, projects_cfg())
+        m = sf.verify_pr_merged(pr)
+    except sf.PlanError as e:
+        sys.exit(f"not queued: {e}")
+    print(f"  GitHub confirms: {pr} is merged ({m['merged_at']}): {m['title'][:80]}")
+    if a.yes:
+        ok = True
+    elif sys.stdin.isatty():
+        ok = input(f"Register this story in {a.project} and close it as built outside the fleet? You confirm the sprint review accepts it [y/N] ").strip().lower() == "y"
+    else:
+        sys.exit("not queued: closing a story needs your confirmation (run this in a terminal, or pass --yes)")
+    if not ok:
+        print("nothing added")
+        return
+    try:
+        r = sf.register_built_story(viz_repo(), a.project, title, queued_evidence, f"{pr} merged {m['merged_at']}", who, day)
+    except sf.PlanError as e:
+        sys.exit(f"not queued: {e}")
+    print(f"  registered {r['id']} and closed it: built outside the fleet: {title}")
+    _report(f"{r['id']} registered and CLOSED (built outside the fleet)", r)
 
 
 def _save_review(base: Path, sid: str, ev: dict) -> Path:
@@ -1183,9 +1229,13 @@ def main() -> None:
     ac.add_argument("--pr", help="URL of a pull request that must be MERGED (checked with GitHub)")
     ac.add_argument("--evidence", help="what you verified, when there is no PR"); ac.add_argument("--yes", action="store_true")
     ac.add_argument("--from-in-progress", action="store_true", help=FROM_IP_HELP)
+    ac.add_argument("--from-planned", action="store_true", help=FROM_PLANNED_HELP)
     qs = sub.add_parser("queue-story", help="register a team-addressed board suggestion as a planned story"); qs.set_defaults(fn=cmd_queue_story)
     qs.add_argument("-p", "--project", required=True); qs.add_argument("--text", required=True)
     qs.add_argument("--from", dest="source", help="the board item the owner confirmed, e.g. WD-283"); qs.add_argument("--response", type=int)
+    qs.add_argument("--built-pr", help="URL of a MERGED pull request (checked with GitHub): the request is already built, so register the story and "
+                    "close it in one step as 'built outside the fleet'. Needs your confirmation: --yes or a terminal")
+    qs.add_argument("--yes", action="store_true", help="with --built-pr: you confirm the sprint review accepts it")
     cn = sub.add_parser("cancel"); cn.set_defaults(fn=cmd_cancel)
     cn.add_argument("-p", "--project", required=True); cn.add_argument("--story", required=True)
     cn.add_argument("--reason", required=True); cn.add_argument("--yes", action="store_true")

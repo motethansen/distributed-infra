@@ -112,6 +112,7 @@ def test_cli_passes_the_flag_and_continues_when_the_fleet_is_unreachable(monkeyp
     got = []
     monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: got.append(k) or {"committed": True, "pushed": True, "push_error": None})
     monkeypatch.setattr(da.sf, "find_sprint_of", lambda *a: None)
+    monkeypatch.setattr(da.sf, "check_can_close", lambda *a, **k: None)
     monkeypatch.setattr(da, "viz_repo", lambda: Path("/nonexistent"))
     monkeypatch.setattr(da, "_report", lambda *a, **k: None)
 
@@ -153,3 +154,105 @@ def test_desk_worker_never_passes_the_flag_and_the_gate_still_refuses_in_progres
     _set(repo, STATUS["in progress"])
     with pytest.raises(sf.PlanError, match="not in review"):
         _close(repo)                                          # what `dis-agent accept --pr ... --yes` calls, without the flag
+
+
+# ---- a story built outside the fleet: `--from-planned` (it is still "planned"; nothing ever ran for it) ----
+
+@pytest.mark.parametrize("name,msg", [("in progress", "is in progress, not planned"), ("in review", "already in review"),
+                                      ("blocked", "is blocked"), ("cancelled", "is cancelled"), ("done", "already closed")])
+def test_from_planned_refuses_every_other_status_distinctly(repo, name, msg):
+    _set(repo, STATUS[name])
+    before = _row(repo)
+    with pytest.raises(sf.PlanError, match=msg):
+        _close(repo, from_planned=True)
+    assert _row(repo) == before
+
+
+def test_from_planned_unknown_status_is_refused(repo):
+    _set(repo, "🤷 whatever")
+    with pytest.raises(sf.PlanError, match="not 'planned'"):
+        _close(repo, from_planned=True)
+
+
+def test_from_planned_closes_and_records_built_outside_the_fleet(repo):
+    _set(repo, STATUS["planned"])
+    _close(repo, from_planned=True)
+    row = _row(repo)
+    assert "✅ done 2026-11-12" in row
+    assert "built outside the fleet: " + EV in row and "confirmed by michael" in row
+    assert "accepted from in progress" not in row
+
+
+@pytest.mark.parametrize("ev", ["", "   ", None])
+def test_from_planned_needs_evidence(repo, ev):
+    _set(repo, STATUS["planned"])
+    with pytest.raises(sf.PlanError, match="needs evidence"):
+        _close(repo, ev, from_planned=True)
+    assert "planned" in _row(repo)
+
+
+def test_the_two_flags_cannot_be_combined(repo):
+    _set(repo, STATUS["planned"])
+    with pytest.raises(sf.PlanError, match="cannot be combined"):
+        _close(repo, from_planned=True, from_in_progress=True)
+    assert "planned" in _row(repo)
+
+
+def test_a_planned_story_still_cannot_be_closed_from_in_progress_and_the_message_names_the_new_flag(repo):
+    _set(repo, STATUS["planned"])
+    with pytest.raises(sf.PlanError, match="--from-planned"):
+        _close(repo, from_in_progress=True)
+
+
+def test_without_any_flag_a_planned_story_is_still_refused(repo):
+    _set(repo, STATUS["planned"])
+    with pytest.raises(sf.PlanError, match="is not in review"):
+        _close(repo)
+
+
+def test_cli_refuses_from_planned_without_pr_or_evidence(monkeypatch):
+    monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: pytest.fail("must not be called"))
+    a = argparse.Namespace(project="demo", story="DM-001", pr=None, evidence=" ", yes=True, from_planned=True)
+    with pytest.raises(SystemExit, match="needs evidence"):
+        da.cmd_accept(a)
+
+
+def test_cli_refuses_both_flags(monkeypatch):
+    monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: pytest.fail("must not be called"))
+    a = argparse.Namespace(project="demo", story="DM-001", pr=None, evidence="x", yes=True, from_planned=True, from_in_progress=True)
+    with pytest.raises(SystemExit, match="cannot be combined"):
+        da.cmd_accept(a)
+
+
+def test_cli_passes_from_planned_through(monkeypatch):
+    got = []
+    monkeypatch.setattr(da.sf, "close_story", lambda *a, **k: got.append(k) or {"committed": True, "pushed": True, "push_error": None})
+    monkeypatch.setattr(da.sf, "find_sprint_of", lambda *a: None)
+    monkeypatch.setattr(da.sf, "check_can_close", lambda *a, **k: None)
+    monkeypatch.setattr(da, "viz_repo", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(da, "_report", lambda *a, **k: None)
+    monkeypatch.setattr(da, "_warn_running_fleet_task", lambda *a, **k: None)
+    da.cmd_accept(argparse.Namespace(project="demo", story="DM-001", pr=None, evidence="built by hand", yes=True, from_planned=True))
+    assert got == [{"from_in_progress": False, "from_planned": True}]
+
+
+def test_help_lists_from_planned_on_accept():
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "dis_agent.py"), "accept", "--help"], capture_output=True, text=True, cwd=ROOT)
+    out = " ".join(p.stdout.split())
+    assert "--from-planned" in out and "built outside the fleet" in out
+
+
+def test_the_desk_worker_never_passes_from_planned(tmp_path, repo):
+    seen = []
+    cfg = dw.Config("http://orch.invalid", "s", tmp_path, tmp_path / "data")
+    (tmp_path / "data").mkdir()
+
+    def run(argv, timeout):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "not accepted")
+    with pytest.raises(dw.CommandError):
+        dw._run_internal({"verb": "accept_confirmed", "project": "demo", "story_id": "DM-001",
+                          "evidence": "https://github.com/o/r/pull/9"}, cfg, run)
+    with pytest.raises(dw.CommandError):
+        dw._run_internal({"verb": "queue_story", "project": "demo", "evidence": "the team should do it"}, cfg, run)
+    assert seen and all("--from-planned" not in x and "--built-pr" not in x for argv in seen for x in argv)
