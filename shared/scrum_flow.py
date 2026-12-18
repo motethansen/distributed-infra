@@ -675,10 +675,18 @@ def _git(repo: Path, *args: str, run=subprocess.run) -> subprocess.CompletedProc
 
 
 def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create: bool = False) -> dict:
-    """Apply fn(text) -> (new_text, result) to <repo>/<rel>, commit that one file and try to push. A failed push is
-    reported, not fatal: the commit is kept for the next push. Refuses to run over uncommitted changes (a human may be editing)."""
-    from shared import backlog_edit, sprint_edit
+    """Apply fn(text) -> (new_text, result) to <repo>/<rel>, commit that one file and push it. The checkout is pulled
+    (rebase) first, so fn sees the remote's latest rows and a new story id is max+1 of THAT text; a push the remote
+    rejects is retried after another pull --rebase. A push that still fails is returned (`pushed` False, `push_error`)
+    for the caller to show, with the commit kept locally. A failed pull of an existing remote raises: editing a stale
+    checkout is how a newer row gets overwritten. Refuses to run over uncommitted changes (a human may be editing)."""
+    from shared import backlog_edit, git_sync, sprint_edit
     path = repo / rel
+    if path.exists() and git_sync.has_remote(repo, run=run):
+        try:
+            git_sync.pull_rebase(repo, run=run)
+        except git_sync.GitSyncError as e:
+            raise PlanError(f"could not pull {repo.name} before editing {path.name}: {(e.stderr or str(e)).splitlines()[-1:] or [str(e)]}") from e
     if path.exists():
         if _git(repo, "status", "--porcelain", "--", rel, run=run).stdout.strip():
             raise PlanError(f"{path.name} has uncommitted changes (you may be editing it); commit or stash them first")
@@ -697,9 +705,12 @@ def edit_file(repo: Path, rel: str, fn, message: str, run=subprocess.run, create
     c = _git(repo, "commit", "-q", "-m", message, "--", rel, run=run)
     if c.returncode != 0:
         raise PlanError("git commit failed: " + (c.stderr or c.stdout).strip()[:200])
-    pushed = _git(repo, "push", "-q", "origin", "HEAD", run=run)
-    return {"result": result, "committed": True, "pushed": pushed.returncode == 0,
-            "push_error": None if pushed.returncode == 0 else (pushed.stderr or "").strip().splitlines()[-1:] or ["push failed"]}
+    try:
+        git_sync.push_with_retry(repo, run=run)
+    except git_sync.GitSyncError as e:
+        err = (e.stderr or str(e)).strip().splitlines()[-1:] or ["push failed"]
+        return {"result": result, "committed": True, "pushed": False, "push_error": err}
+    return {"result": result, "committed": True, "pushed": True, "push_error": None}
 
 
 def edit_backlog(repo: Path, project: str, fn, message: str, run=subprocess.run) -> dict:
