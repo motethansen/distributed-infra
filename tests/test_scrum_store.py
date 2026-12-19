@@ -455,3 +455,13 @@ def test_a_new_plan_commit_does_not_carry_someone_elses_unpushed_commit_out(worl
     assert r["committed"] and not r["pushed"] and "not made by the plans sync" in r["error"]
     assert "wip: not for publishing yet" not in git(world["origin"], "log", "--format=%s", "main")
     assert "scrum plans: plan demo (dis-agent)" not in git(world["origin"], "log", "--format=%s", "main")
+
+
+def test_a_commit_that_borrowed_the_prefix_but_touches_other_files_is_not_ours(world):
+    v = linked(world)
+    (v / "demo" / "product-backlog.md").write_text("# deliberate local work\n")
+    git(v, "commit", "-q", "-am", "scrum plans: unfinished work")
+    write(world["root"], "demo/S1/a.json", "{}")
+    r = store.sync(v, "scrum plans: plan demo (dis-agent)")
+    assert not r["pushed"] and "not made by the plans sync" in r["error"]
+    assert "scrum plans: unfinished work" not in git(world["origin"], "log", "--format=%s", "main")

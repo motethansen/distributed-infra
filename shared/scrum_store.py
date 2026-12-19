@@ -263,11 +263,18 @@ def _commit(viz: Path, files: list[str], message: str, run=subprocess.run) -> No
 
 
 def _foreign_outgoing(viz: Path, run=subprocess.run) -> list[str]:
-    """Subjects of the unpushed commits that the plans sync did not make (someone's deliberate local work)."""
-    out = _git(viz, "log", "--format=%s", "@{u}..HEAD", run=run)
+    """Subjects of the unpushed commits that the plans sync did not make: one whose subject lacks the prefix, or that touches a file
+    outside the planning folders (someone's deliberate local work, even if it borrowed the prefix)."""
+    out = _git(viz, "log", "--format=%x01%s", "--name-only", "@{u}..HEAD", run=run)
     if out.returncode != 0:
         return []
-    return [ln for ln in out.stdout.splitlines() if not ln.startswith(COMMIT_PREFIX)]
+    foreign = []
+    for block in out.stdout.split("\x01")[1:]:
+        lines = block.split("\n")
+        subject, files = lines[0], [ln for ln in lines[1:] if ln.strip()]
+        if not subject.startswith(COMMIT_PREFIX) or any(not _PLANNING_PATH.match(f) for f in files):
+            foreign.append(subject)
+    return foreign
 
 
 def _foreign_error(viz: Path, others: list[str]) -> str:
