@@ -89,8 +89,9 @@ Owner choices (2026-12-19):
 - **Strikes:** two failed attempts of the same task key on the cheap tier; the third attempt runs one tier up.
 - **What counts as a strike:** failing tests, a reviewer rejection, and infrastructure errors (timeouts, the 1800 s limit). A task that ends with no file edits or no PR does not count.
 - **After the stronger model fails, or when the first attempts already ran on the strongest allowed model:** stop. The story goes to `needs_human` with the cost and attempt summary from the budget guard. Opus is never used.
-- **Open point to settle when the story is written:** the desk rule says an orchestrator ConnectTimeout is a network blip, not a failed task. Proposed reading: an infrastructure error counts only when it ended a task row with a failed status; a lost connection to the orchestrator with no failed row counts as nothing. Needs the owner's yes.
-- **Still to ask:** whether the stronger attempt may exceed the story's soft cap, and whether the strike count resets when a story is replanned.
+- **Connection blips:** a lost connection to the orchestrator with no failed task row counts as nothing. Only an infrastructure error that ended a task row as failed is a strike.
+- **Soft cap:** the stronger attempt may go over the story's soft cap (it only warns). The hard cap and the 80% stop still apply.
+- **Replanning:** the strike count resets when a story is replanned; the cost stays in the story's total.
 
 ## 5. A read API for consumers (Vantage, n-agents)
 
