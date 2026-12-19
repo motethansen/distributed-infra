@@ -12,19 +12,40 @@ def mod(tmp_path, monkeypatch):
 
 
 def task(**kw):
-    return Task(type="agent_run", created_by="test", assigned_to="thinkpad-x1", **kw)
+    return Task(type="agent_run", created_by="test", assigned_to="worker-1", **kw)
 
 
 @pytest.mark.parametrize("notes,expected", [
     ("claude CLI timed out after 1800s", "Ask the scrum desk for molbot to find what takes the time"),
-    ("Not logged in. Please run /login", "Sign the claude CLI in again on thinkpad-x1"),
+    ("Not logged in. Please run /login", "Sign the claude CLI in again on worker-1"),
     ("usage limit reached", "The claude usage limit is reached"),
-    ("stale: worker lost", "Check the worker on thinkpad-x1"),
+    ("stale: worker lost", "Check the worker on worker-1"),
     ("tests failed", "Ask the scrum desk for molbot to fix it"),
 ])
 def test_the_instruction_follows_the_reason_and_comes_first(mod, notes, expected):
     message = mod._popup_message(task(project="molbot", agent="claude"), notes, "")
     assert message.startswith("Do this: " + expected) and message.endswith("Why: " + notes)
+
+
+@pytest.mark.parametrize("notes,expected", [
+    ("build 14012 failed", "Ask the scrum desk for molbot to fix it"),
+    ("/tmp/job4290/output missing", "Ask the scrum desk for molbot to fix it"),
+    ("HTTP 429: authentication service rate limit exceeded", "The claude usage limit is reached"),
+    ("HTTP 429 too many requests", "The claude usage limit is reached"),
+    ("HTTP 401 from the API", "Sign the claude CLI in again on worker-1"),
+    ("status=401.", "Sign the claude CLI in again on worker-1"),
+])
+def test_a_status_code_must_be_a_separate_word(mod, notes, expected):
+    message = mod._popup_message(task(project="molbot", agent="claude"), notes, "")
+    assert message.startswith("Do this: " + expected)
+
+
+def test_only_a_path_inside_home_is_shortened(mod, monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/al")))
+    assert mod._tilde(Path("/home/al/repo/da")) == "~/repo/da"
+    assert mod._tilde(Path("/home/alice/repo/da")) == "/home/alice/repo/da"
+    assert mod._tilde(Path("/srv/home/al/repo/da")) == "/srv/home/al/repo/da"
 
 
 def test_the_workers_own_action_wins(mod):
