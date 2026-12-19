@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 import yaml  # noqa: E402
 
 from shared import scrum_flow as sf  # noqa: E402
+from shared import scrum_store as store  # noqa: E402
 
 
 def _env() -> dict:
@@ -125,7 +126,10 @@ def main() -> None:
     d.add_argument("--plan", required=True); d.add_argument("--go", action="store_true"); d.add_argument("--cwd")
     a = ap.parse_args()
     try:
-        a.fn(a)
+        if a.cmd == "roles":
+            a.fn(a)
+        else:
+            store.run_synced(a.fn, a, cmd="scrum_cli " + a.cmd, project=getattr(a, "project", None), viz=store.default_viz())
     except sf.PlanError as e:
         sys.exit(f"stopped: {e}")
 

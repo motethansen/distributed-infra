@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import filecmp
 import fnmatch
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from shared import git_sync
@@ -30,6 +32,11 @@ _PLANNING_PATH = re.compile(r"^(?:[^/]+/_scrum/|_scrum/daily/)")
 
 class StoreError(RuntimeError):
     pass
+
+
+def default_viz() -> Path:
+    """The notes repo of this machine (VIZNEO_REPO, else the MacBook layout)."""
+    return Path(os.environ.get("VIZNEO_REPO", "~/Projects/github/techstartups/vizneoprojects")).expanduser()
 
 
 def target_dir(viz: Path, name: str) -> Path:
@@ -93,6 +100,10 @@ def link(root: Path, viz: Path, *, apply: bool, machine: str, day: str) -> list[
                 base.mkdir(parents=True, exist_ok=True)
                 loc.symlink_to(tgt.resolve(), target_is_directory=True)
             continue
+        links = _symlinks(loc)
+        if links:
+            raise StoreError(f"{name}: {len(links)} symbolic link(s) inside data/scrum/{name}, e.g. {links[0]}; a link would be copied as "
+                             "its target or break when the folder moves. Remove or replace them, then run again. Nothing was moved.")
         copied = same = conflicts = skipped = 0
         for f in sorted(p for p in loc.rglob("*") if p.is_file()):
             rel = f.relative_to(loc)
@@ -110,8 +121,8 @@ def link(root: Path, viz: Path, *, apply: bool, machine: str, day: str) -> list[
             else:
                 conflicts += 1
                 if apply:
-                    side = dest.with_name(f"{dest.name}.from-{machine}")
-                    if not side.exists() or not filecmp.cmp(f, side, shallow=False):
+                    side = _conflict_name(dest, f, machine)
+                    if not side.exists():
                         shutil.copy2(f, side)
         lines.append(f"{name}: {copied} copied into the repo, {same} already there, {conflicts} differ (kept as .from-{machine}), "
                      f"{skipped} not recorded; folder moved to .local-{name}-{day}")
@@ -124,20 +135,55 @@ def link(root: Path, viz: Path, *, apply: bool, machine: str, day: str) -> list[
                 n += 1
             loc.rename(keep)
             loc.symlink_to(tgt.resolve(), target_is_directory=True)
+            # a writer may have saved a file between the check and the rename: it is in the moved folder now, so bring it over too
+            for f in sorted(p for p in keep.rglob("*") if p.is_file() and _recorded(p)):
+                dest = tgt / f.relative_to(keep)
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dest)
+                elif not filecmp.cmp(f, dest, shallow=False):
+                    side = _conflict_name(dest, f, machine)
+                    if not side.exists():
+                        shutil.copy2(f, side)
+            _verify_copied(keep, tgt, machine)
     return lines
 
 
+def _symlinks(folder: Path) -> list[str]:
+    """Every symbolic link (file or folder) inside `folder`, as relative paths."""
+    found = []
+    for dirpath, dirs, files in os.walk(folder, followlinks=False):
+        for n in dirs + files:
+            p = Path(dirpath) / n
+            if p.is_symlink():
+                found.append(str(p.relative_to(folder)))
+    return sorted(found)
+
+
+def _conflict_name(dest: Path, source: Path, machine: str) -> Path:
+    """<name>.from-<machine>, or -2, -3 ...: the first twin that does not exist yet or already holds exactly this content. Never an existing different file."""
+    n = 1
+    while True:
+        cand = dest.with_name(f"{dest.name}.from-{machine}" + ("" if n == 1 else f"-{n}"))
+        if not cand.exists() or filecmp.cmp(source, cand, shallow=False):
+            return cand
+        n += 1
+
+
+def _twins(dest: Path, machine: str):
+    yield dest
+    for n in range(1, 50):
+        yield dest.with_name(f"{dest.name}.from-{machine}" + ("" if n == 1 else f"-{n}"))
+
+
 def _verify_copied(loc: Path, tgt: Path, machine: str) -> None:
-    """Every recorded local file is in the repo folder, as itself or as its .from-<machine> twin. Else stop before moving anything."""
+    """Every recorded local file is in the repo folder, as itself or as one of its .from-<machine> twins. Else stop."""
     for f in loc.rglob("*"):
         if not f.is_file() or not _recorded(f):
             continue
         rel = f.relative_to(loc)
-        dest = tgt / rel
-        twin = dest.with_name(f"{dest.name}.from-{machine}")
-        ok = (dest.exists() and filecmp.cmp(f, dest, shallow=False)) or (twin.exists() and filecmp.cmp(f, twin, shallow=False))
-        if not ok:
-            raise StoreError(f"{rel} did not reach {tgt}; nothing was moved")
+        if not any(t.exists() and filecmp.cmp(f, t, shallow=False) for t in _twins(tgt / rel, machine)):
+            raise StoreError(f"{rel} did not reach {tgt}; the original is still in {loc}")
 
 
 # ── committing and pulling ───────────────────────────────────────────────────
@@ -147,15 +193,25 @@ def _git(viz: Path, *args: str, run=subprocess.run, timeout: int = 60) -> subpro
 
 
 def pending(viz: Path, run=subprocess.run) -> list[str]:
-    """Planning files with uncommitted changes (modified, new or deleted), as paths inside the repo."""
-    out = _git(viz, "status", "--porcelain", "-uall", run=run).stdout
-    paths = []
-    for ln in out.splitlines():
-        p = ln[3:].strip().strip('"')
-        if " -> " in p:
-            p = p.split(" -> ", 1)[1]
-        if _PLANNING_PATH.match(p):
-            paths.append(p)
+    """Planning files with uncommitted changes (modified, new, deleted or renamed away), as paths inside the repo.
+    Parsed from `status --porcelain -z`, so odd names and renames are exact; unrecorded kinds (raw agent output) are left out."""
+    out = _git(viz, "status", "--porcelain", "-z", "-uall", run=run).stdout
+    parts = out.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, path = entry[:2], entry[3:]
+        names = [path]
+        if code[0] in "RC" or code[1] in "RC":
+            names.append(parts[i] if i < len(parts) else "")
+            i += 1
+        for n in names:
+            if n and _PLANNING_PATH.match(n) and _recorded(Path(n)):
+                paths.append(n)
     return sorted(set(paths))
 
 
@@ -169,11 +225,18 @@ def behind(viz: Path, run=subprocess.run) -> int:
     return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
 
 
+def _mid_rebase(viz: Path, run=subprocess.run) -> bool:
+    return git_sync._rebase_in_progress(viz, run=run)
+
+
 def refresh(viz: Path, run=subprocess.run) -> str | None:
-    """Pull the repo (rebase) so this machine sees the plans the others wrote. Returns a one-line problem, or None. Never raises."""
+    """Pull the repo (rebase) so this machine sees the plans the others wrote. Returns a one-line problem, or None. Never raises.
+    Leaves the repo alone while a rebase is under way: a pull that fails would abort it."""
     try:
         if not git_sync.has_remote(viz, run=run):
             return None
+        if _mid_rebase(viz, run=run):
+            return f"a rebase is in progress in {viz.name}; finish or abort it, then plans sync again"
         git_sync.pull_rebase(viz, run=run)
         return None
     except (git_sync.GitSyncError, subprocess.SubprocessError, OSError) as e:
@@ -181,20 +244,70 @@ def refresh(viz: Path, run=subprocess.run) -> str | None:
         return f"could not pull {viz.name}: {detail[:160]}"
 
 
+def _commit_and_push(viz: Path, files: list[str], message: str, run=subprocess.run) -> None:
+    """Stage exactly `files` (a deleted or renamed-away file too), commit only them, push with retry."""
+    present = [f for f in files if (viz / f).exists()]          # a file that is gone is committed as a deletion by the pathspec below
+    if present:
+        add = _git(viz, "add", "-A", "--", *present, run=run)
+        if add.returncode != 0:
+            raise git_sync.GitSyncError("git add failed", (add.stderr or "").strip())
+    commit = _git(viz, "commit", "-q", "-m", message, "--", *files, run=run)
+    if commit.returncode != 0:
+        raise git_sync.GitSyncError("git commit failed", (commit.stderr or commit.stdout or "").strip())
+    git_sync.push_with_retry(viz, run=run)
+
+
 def sync(viz: Path, message: str, run=subprocess.run) -> dict:
-    """Commit and push the pending planning files, and only those. Returns {committed, pushed, files, error}."""
-    files = pending(viz, run=run)
-    if not files:
-        return {"committed": False, "pushed": False, "files": [], "error": None}
+    """Commit and push the pending planning files, and only those; also push earlier commits that never got out.
+    Returns {committed, pushed, files, error, retried}."""
+    res = {"committed": False, "pushed": False, "files": [], "error": None, "retried": 0}
     try:
-        git_sync.commit_and_push(viz, files, message, run=run)
-        return {"committed": True, "pushed": True, "files": files, "error": None}
+        if _mid_rebase(viz, run=run):
+            res["error"] = f"a rebase is in progress in {viz.name}; plans were not committed"
+            res["files"] = pending(viz, run=run)
+            return res
+        files = pending(viz, run=run)
+        res["files"] = files
+        if files:
+            _commit_and_push(viz, files, message, run=run)
+            res.update(committed=True, pushed=True)
+            return res
+        ahead = unpushed(viz, run=run)
+        if ahead:
+            res["retried"] = ahead
+            git_sync.push_with_retry(viz, run=run)
+            res["pushed"] = True
+        return res
     except git_sync.PushFailedError as e:
-        err = (e.stderr or str(e)).strip().splitlines()[-1:] or ["push failed"]
-        return {"committed": True, "pushed": False, "files": files, "error": err[0]}
+        res["committed"] = bool(res["files"]) or res["retried"] > 0
+        res["error"] = ((e.stderr or str(e)).strip().splitlines() or ["push failed"])[-1]
+        return res
     except (git_sync.GitSyncError, subprocess.SubprocessError, OSError) as e:
-        err = ((getattr(e, "stderr", "") or str(e)).strip().splitlines() or [type(e).__name__])[-1]
-        return {"committed": False, "pushed": False, "files": files, "error": err}
+        res["error"] = ((getattr(e, "stderr", "") or str(e)).strip().splitlines() or [type(e).__name__])[-1]
+        return res
+
+
+def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print) -> None:
+    """Run fn(args) with the plans kept in vizneoprojects: pull first, commit and push what it wrote afterwards, even when it stops.
+    The command's own result (return, exception or exit) is never changed or hidden."""
+    problem = refresh(viz)
+    if problem:
+        out(f"  plans: {problem}; carrying on with this machine's copy")
+    try:
+        fn(args)
+    finally:
+        try:
+            r = sync(viz, f"scrum plans: {cmd}" + (f" {project}" if project else "") + " (dis-agent)")
+        except Exception as e:                          # noqa: BLE001
+            r = {"committed": False, "pushed": False, "files": [], "error": f"{type(e).__name__}: {e}", "retried": 0}
+        if r["pushed"] and r["files"]:
+            out(f"  plans: {len(r['files'])} file(s) committed and pushed to vizneoprojects")
+        elif r["pushed"] and r["retried"]:
+            out(f"  plans: {r['retried']} earlier commit(s) pushed to vizneoprojects")
+        elif r["error"]:
+            what = f"{len(r['files'])} file(s) " if r["files"] else ""
+            state_ = "committed, NOT pushed" if r["committed"] else "NOT saved"
+            out(f"  plans: {what}{state_} to vizneoprojects ({r['error']}); run `dis-agent plans-check` and fix it before you stop for the day")
 
 
 # ── the check ────────────────────────────────────────────────────────────────

@@ -268,7 +268,7 @@ def test_a_warning_shows_when_the_push_fails(world, monkeypatch, capsys):
 
     da.run_command(A)
     out = capsys.readouterr().out
-    assert "NOT pushed" in out and "plans-check" in out
+    assert "committed, NOT pushed" in out and "plans-check" in out
 
 
 # ── the alerts ───────────────────────────────────────────────────────────────
@@ -314,3 +314,110 @@ def test_desk_gen_plans_flag_reports_plan_problems(world, tmp_path, capsys):
                           "--today", "2026-12-18"])
     kinds_ = [f["kind"] for f in json.loads(capsys.readouterr().out)]
     assert code == 1 and "plans_not_linked" in kinds_
+
+
+# ── review round 1 (Codex, PR #90) ───────────────────────────────────────────
+
+def test_an_earlier_conflict_copy_is_never_overwritten(world):
+    r, v = world["root"], world["viz"]
+    (v / "demo" / "_scrum" / "S1").mkdir(parents=True)
+    (v / "demo" / "_scrum" / "S1" / "p.json").write_text("repo")
+    (v / "demo" / "_scrum" / "S1" / "p.json.from-m1").write_text("an earlier machine copy")
+    write(r, "demo/S1/p.json", "this machine, newer")
+    store.link(r, v, apply=True, machine="m1", day="d")
+    assert (v / "demo" / "_scrum" / "S1" / "p.json.from-m1").read_text() == "an earlier machine copy"
+    assert (v / "demo" / "_scrum" / "S1" / "p.json.from-m1-2").read_text() == "this machine, newer"
+
+
+def test_a_symbolic_link_inside_the_folder_stops_the_migration(world):
+    r = world["root"]
+    write(r, "demo/S1/a.json", "1")
+    (r / "data" / "scrum" / "demo" / "S1" / "secret.txt").symlink_to(world["tmp"] / "somewhere-else.txt")
+    with pytest.raises(store.StoreError, match="symbolic link"):
+        store.link(r, world["viz"], apply=True, machine="m1", day="d")
+    assert not (r / "data" / "scrum" / "demo").is_symlink() and not (world["viz"] / "demo" / "_scrum").exists()
+
+
+def test_a_file_saved_while_the_folder_moves_still_reaches_the_repo(world, monkeypatch):
+    r, v = world["root"], world["viz"]
+    write(r, "demo/S1/a.json", "1")
+    real = store._verify_copied
+    calls = []
+
+    def verify_then_a_writer_saves(loc, tgt, machine):
+        real(loc, tgt, machine)
+        if not calls:
+            calls.append(1)
+            (loc / "S1" / "late.json").write_text("saved after the check")
+
+    monkeypatch.setattr(store, "_verify_copied", verify_then_a_writer_saves)
+    store.link(r, v, apply=True, machine="m1", day="d")
+    assert (v / "demo" / "_scrum" / "S1" / "late.json").read_text() == "saved after the check"
+
+
+def test_pending_reads_odd_names_and_renames_exactly(world):
+    v = linked(world)
+    write(world["root"], 'demo/S 1/é "q".json', "{}")
+    write(world["root"], "demo/S1/old.json", "{}")
+    store.sync(v, "m")
+    git(v, "mv", "demo/_scrum/S1/old.json", "demo/moved-out.json")
+    assert store.pending(v) == ["demo/_scrum/S1/old.json"]                 # the rename away is a planning change too
+    r = store.sync(v, "m")
+    assert r["pushed"] and git(v, "ls-files", "demo/_scrum/S1/old.json") == ""
+    write(world["root"], 'demo/S 1/é "q".json', '{"changed": true}')
+    assert store.pending(v) == ['demo/_scrum/S 1/é "q".json']
+
+
+def test_raw_agent_output_is_not_committed_even_when_nothing_ignores_it(world):
+    v = linked(world)
+    write(world["root"], "demo/S1/x.plan.textout.json", "raw")
+    write(world["root"], "demo/S1/x.plan.json", "{}")
+    assert store.pending(v) == ["demo/_scrum/S1/x.plan.json"]
+
+
+def test_a_rebase_under_way_is_left_alone(world):
+    v = linked(world)
+    (v / ".git" / "rebase-merge").mkdir()
+    write(world["root"], "demo/S1/a.json", "{}")
+    assert "rebase is in progress" in store.refresh(v)
+    r = store.sync(v, "m")
+    assert not r["committed"] and "rebase is in progress" in r["error"]
+
+
+def test_the_older_cli_syncs_too(world, monkeypatch):
+    import scrum_cli
+    called = []
+    monkeypatch.setattr(scrum_cli.store, "run_synced", lambda fn, a, **kw: called.append(kw))
+    monkeypatch.setattr(sys, "argv", ["scrum_cli.py", "dispatch", "--plan", "x.json"])
+    scrum_cli.main()
+    assert called and called[0]["cmd"] == "scrum_cli dispatch"
+
+
+def test_a_sync_error_is_shown_even_when_finding_the_files_fails(world, monkeypatch, capsys):
+    import dis_agent as da
+    v = linked(world)
+    monkeypatch.setattr(da, "viz_repo", lambda: v)
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("git status", 60)
+
+    monkeypatch.setattr(store, "pending", boom)
+
+    class A:
+        cmd, fn, project = "plan", staticmethod(lambda a: None), "demo"
+
+    da.run_command(A)
+    out = capsys.readouterr().out
+    assert "NOT saved" in out and "plans-check" in out
+
+
+def test_a_commit_that_never_got_out_is_pushed_by_the_next_command(world, capsys):
+    v = linked(world)
+    good = git(v, "remote", "get-url", "origin")
+    git(v, "remote", "set-url", "origin", str(world["tmp"] / "nowhere.git"))
+    write(world["root"], "demo/S1/a.json", "{}")
+    assert not store.sync(v, "m")["pushed"] and store.unpushed(v) == 1
+    git(v, "remote", "set-url", "origin", good)
+    r = store.sync(v, "m")                                                     # nothing new to commit
+    assert r["pushed"] and r["retried"] == 1 and store.unpushed(v) == 0
+    assert git(world["origin"], "log", "-1", "--format=%s", "main") == "m"

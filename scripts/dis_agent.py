@@ -1214,27 +1214,12 @@ NO_PLAN_SYNC = {"chat", "ask", "roles", "status", "plans-check"}
 
 
 def run_command(a) -> None:
-    """Run one command with the plans kept in vizneoprojects: pull first, commit and push what it wrote afterwards, even when it stops."""
+    """Run one command with the plans kept in vizneoprojects (shared/scrum_store.run_synced)."""
     cmd = getattr(a, "cmd", None)
-    use = cmd not in NO_PLAN_SYNC
-    if use:
-        problem = store.refresh(viz_repo())
-        if problem:
-            print(f"  plans: {problem}; carrying on with this machine's copy")
-    try:
+    if cmd in NO_PLAN_SYNC:
         a.fn(a)
-    finally:
-        if use:
-            try:
-                r = store.sync(viz_repo(), f"scrum plans: {cmd}" + (f" {a.project}" if getattr(a, "project", None) else "") + " (dis-agent)")
-            except Exception as e:                      # noqa: BLE001  never hide the command's own result
-                r = {"committed": False, "pushed": False, "files": [], "error": f"{type(e).__name__}: {e}"}
-            if r["files"]:
-                if r["pushed"]:
-                    print(f"  plans: {len(r['files'])} file(s) committed and pushed to vizneoprojects")
-                else:
-                    print(f"  plans: {len(r['files'])} file(s) {'committed' if r['committed'] else 'NOT committed'}, NOT pushed ({r['error']}); "
-                          "run `dis-agent plans-check` and fix it before you stop for the day")
+        return
+    store.run_synced(a.fn, a, cmd=cmd, project=getattr(a, "project", None), viz=viz_repo())
 
 
 def main() -> None:
