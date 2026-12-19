@@ -509,3 +509,71 @@ def test_an_upstream_with_another_branch_name_is_refused(world):
     write(world["root"], "demo/S1/a.json", "{}")
     r = store.sync(v, "scrum plans: x (dis-agent)")
     assert r["committed"] and not r["pushed"] and "no upstream branch on origin" in r["error"]
+
+
+# ── the notes clone must be on its default branch ────────────────────────────
+
+def test_a_notes_clone_on_a_feature_branch_is_left_alone(world):
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/something")
+    write(world["root"], "demo/S1/a.json", "{}")
+    assert "not 'main'" in store.refresh(v)
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert not r["committed"] and not r["pushed"] and "feature/something" in r["error"] and r["files"]
+    assert git(v, "log", "-1", "--format=%s") == "seed"                        # nothing was committed on the feature branch
+    assert "wrong_branch" in [p["kind"] for p in store.check(world["root"], v)]
+    git(v, "checkout", "-q", "main")
+    assert store.sync(v, "scrum plans: x (dis-agent)")["pushed"]               # back on main, the plans go out
+
+
+def test_a_writing_command_stops_on_the_wrong_branch_before_it_writes(world, monkeypatch):
+    import dis_agent as da
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/x")
+    monkeypatch.setattr(da, "viz_repo", lambda: v)
+    ran = []
+
+    class W:
+        cmd, project = "plan", "demo"
+        fn = staticmethod(lambda a: (ran.append(1), write(world["root"], "demo/S1/p.plan.json", "{}")))
+
+    with pytest.raises(SystemExit) as e:
+        da.run_command(W)
+    assert "not 'main'" in str(e.value) and ran == []
+    assert not (v / "demo" / "_scrum" / "S1" / "p.plan.json").exists()
+
+
+def test_a_reading_command_still_runs_on_the_wrong_branch(world, monkeypatch, capsys):
+    import dis_agent as da
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/x")
+    monkeypatch.setattr(da, "viz_repo", lambda: v)
+    ran = []
+
+    class R:
+        cmd, project = "next", None
+        fn = staticmethod(lambda a: ran.append(1))
+
+    da.run_command(R)
+    assert ran == [1] and "not 'main'" in capsys.readouterr().out
+
+
+def test_a_machine_without_a_notes_repo_runs_commands_quietly(tmp_path, monkeypatch, capsys):
+    import dis_agent as da
+    empty = tmp_path / "no-notes-repo-here"
+    empty.mkdir()
+    monkeypatch.setattr(da, "viz_repo", lambda: empty)
+    ran = []
+
+    class A:
+        cmd, project = "plan", "demo"
+        fn = staticmethod(lambda a: ran.append(1))
+
+    da.run_command(A)
+    assert ran == [1] and capsys.readouterr().out == ""
+    assert store.sync(empty, "scrum plans: x (dis-agent)")["error"] is None and store.wrong_branch(empty) is None
+
+
+def test_the_test_suite_never_points_at_the_real_notes_clone():
+    import dis_agent as da
+    assert "no-notes-repo" in str(da.viz_repo())

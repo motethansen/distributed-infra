@@ -221,6 +221,24 @@ def pending(viz: Path, run=subprocess.run) -> list[str]:
     return sorted(set(paths))
 
 
+def default_branch(viz: Path, run=subprocess.run) -> str:
+    r = _git(viz, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", run=run)
+    name = r.stdout.strip().split("/", 1)[-1] if r.returncode == 0 and r.stdout.strip() else ""
+    return name or "main"
+
+
+def wrong_branch(viz: Path, run=subprocess.run) -> str | None:
+    """A sentence when the notes clone is on a branch other than the default one (plans pushed there would never reach main), else None."""
+    if not git_sync.has_remote(viz, run=run):
+        return None                                      # no notes repo here (or no remote): there is nothing to sync, and nothing to say
+    try:
+        cur = git_sync.current_branch(viz, run=run)
+    except git_sync.GitSyncError:
+        return f"{viz.name} has no current branch (detached HEAD?); plans are not synced"
+    want = default_branch(viz, run=run)
+    return None if cur == want else f"{viz.name} is on branch '{cur}', not '{want}'; plans are not synced until it is back on '{want}'"
+
+
 def has_upstream(viz: Path, run=subprocess.run) -> bool:
     """The branch tracks origin/<the same branch name>: the guard, the ahead count and the push must all talk about the same remote branch."""
     r = _git(viz, "rev-parse", "--abbrev-ref", "@{u}", run=run)
@@ -255,6 +273,9 @@ def refresh(viz: Path, run=subprocess.run) -> str | None:
             return None
         if _mid_rebase(viz, run=run):
             return f"a rebase is in progress in {viz.name}; finish or abort it, then plans sync again"
+        branch_problem = wrong_branch(viz, run=run)
+        if branch_problem:
+            return branch_problem
         git_sync.pull_rebase(viz, run=run)
         return None
     except (git_sync.GitSyncError, subprocess.SubprocessError, OSError) as e:
@@ -301,8 +322,15 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
     Returns {committed, pushed, files, error, retried}."""
     res = {"committed": False, "pushed": False, "files": [], "error": None, "retried": 0}
     try:
+        if not git_sync.has_remote(viz, run=run):
+            return res                                   # no notes repo here: `dis-agent plans-check` is where that is reported
         if _mid_rebase(viz, run=run):
             res["error"] = f"a rebase is in progress in {viz.name}; plans were not committed"
+            res["files"] = pending(viz, run=run)
+            return res
+        branch_problem = wrong_branch(viz, run=run)
+        if branch_problem:
+            res["error"] = branch_problem
             res["files"] = pending(viz, run=run)
             return res
         files = pending(viz, run=run)
@@ -333,9 +361,13 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
         return res
 
 
-def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print) -> None:
+def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print, read_only: bool = False) -> None:
     """Run fn(args) with the plans kept in vizneoprojects: pull first, commit and push what it wrote afterwards, even when it stops.
     The command's own result (return, exception or exit) is never changed or hidden."""
+    blocked = wrong_branch(viz)
+    if blocked and not read_only:
+        # a command that writes plans or backlog rows would write them onto a branch that never reaches main
+        sys.exit(f"stopped: {blocked}")
     problem = refresh(viz)
     if problem:
         out(f"  plans: {problem}; carrying on with this machine's copy")
@@ -376,6 +408,9 @@ def check(root: Path, viz: Path, run=subprocess.run) -> list[dict]:
             problems.append({"kind": "linked_elsewhere", "project": name, "detail": f"data/scrum/{name} is a link to another folder"})
         elif st == "absent" and name != DAILY_NAME:
             problems.append({"kind": "not_linked", "project": name, "detail": f"data/scrum/{name} is not linked; run `dis-agent link-plans --apply`"})
+    branch_problem = wrong_branch(viz, run=run)
+    if branch_problem:
+        problems.append({"kind": "wrong_branch", "detail": branch_problem})
     pend = pending(viz, run=run)
     if pend:
         problems.append({"kind": "uncommitted", "detail": f"{len(pend)} planning file(s) not committed, e.g. {pend[0]}"})
