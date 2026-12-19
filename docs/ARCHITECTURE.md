@@ -291,8 +291,10 @@ Rules the desk enforces: plans are bound to a digest, so editing the story or ta
 stories build in a separate clone and branch (`dis/<project>-<sprint>-S-<n>`); a story closes only on the
 owner's confirmation; DeepSeek never sees private data (the privacy guard in `config/routing.yaml`).
 Roles and who may use which agent: [AGENT_ROSTER_AND_ACCESS.md](AGENT_ROSTER_AND_ACCESS.md).
-Plans and run logs are local files under `data/scrum/` (gitignored); the backlog and sprint notes live in the
-owner's notes repository.
+Plans, reviews, validations and run records are kept in the owner's notes repository (vizneoprojects), next to the backlog and
+sprint notes: `data/scrum/<project>` in a checkout is a link to `<project>/_scrum/` there (`dis-agent link-plans`), and
+`dis-agent` pulls before and commits and pushes after every command (`dis-agent plans-check` says what is missing).
+Raw agent output (`*.textout.json`) is not recorded.
 
 The **Vantage** monitor (a separate service) shows the board and each component's health. Every component
 reports status, availability and errors to Vantage with the drop-in reporter in `clients/fleet-mcp/vantage_reporter.py`.

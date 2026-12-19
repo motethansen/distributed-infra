@@ -45,7 +45,7 @@ projects:
     facts:
       - "This repo is PUBLIC: no secrets, IPs or host names in code, pull requests or evidence."
       - "The live orchestrators and workers run from `~/Projects/distributed-infra` on the fleet machines: never edit or check out branches there. Stories are built in `~/Projects/distributed-infra-stories`."
-      - "Backlogs and sprint files for every project live in `data/scrum/<project>/`."
+      - "Backlogs, sprint files and plans for every project live in the private vizneoprojects repo: `<project>/product-backlog.md`, `sprint-NN.md` and `<project>/_scrum/`. `data/scrum/<project>` in a dis-agent checkout is a link to that folder."
       - "Known fleet limits: the Claude agent has a 1800 s hard limit; the Codex reviewer is read-only (it cannot run tests); `agy` needs a Google login; orchestrator ConnectTimeout blips happen."
   molbot:
     title: molbot

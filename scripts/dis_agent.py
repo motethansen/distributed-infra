@@ -57,6 +57,7 @@ import yaml  # noqa: E402
 
 import scrum_cli as sc  # noqa: E402
 from shared import scrum_flow as sf  # noqa: E402
+from shared import scrum_store as store  # noqa: E402
 
 # What you type after /model -> (agent, role). Opus is only reachable through the capped product_owner role.
 MODELS = {
@@ -721,8 +722,19 @@ def resolve_sprint_dir(project: str, s: str) -> str:
     sys.exit(f"no sprint {s!r} for {project} under {base}")
 
 
+def _plans_banner() -> None:
+    """One line at the top of `next` when this machine's plans are not all in vizneoprojects and pushed. Quiet when the repo is not there."""
+    try:
+        problems = [p for p in store.check(ROOT, viz_repo()) if p["kind"] != "no_repo"]
+    except Exception:                                   # noqa: BLE001  a banner must never break `next`
+        return
+    if problems:
+        print(f"!! plans: {len(problems)} thing(s) keep this machine's plans out of vizneoprojects ({problems[0]['detail']}). Run `dis-agent plans-check`.\n", file=sys.stderr)
+
+
 def cmd_next(a) -> None:
     from shared import scrum_next
+    _plans_banner()
     board = _board()
     groomed = {}
     for g in sorted((ROOT / "data" / "scrum").glob("*/grooming/groom-*.json")):
@@ -1170,6 +1182,46 @@ def cmd_close(a) -> None:
             print("  left in review")
 
 
+def cmd_link_plans(a) -> None:
+    """Make data/scrum/<project> a link into the vizneoprojects repo, moving the files that are only on this machine."""
+    import socket
+    day = datetime.now(timezone.utc).date().isoformat()
+    try:
+        lines = store.link(ROOT, viz_repo(), apply=a.apply, machine=socket.gethostname().split(".")[0], day=day)
+    except store.StoreError as e:
+        sys.exit(f"stopped: {e}")
+    for ln in lines:
+        print("  " + ln)
+    print("" if a.apply else "\nThis was a dry run. Run again with --apply to do it.")
+
+
+def cmd_plans_check(a) -> None:
+    """Say what keeps this machine's plans out of vizneoprojects. Exit 1 when something does."""
+    viz = viz_repo()
+    if a.fetch:
+        problem = store.refresh(viz)
+        if problem:
+            print("  " + problem)
+    problems = store.check(ROOT, viz)
+    for p in problems:
+        print(f"  {p['kind']:<16} {p['detail']}")
+    print("plans: all in vizneoprojects and pushed" if not problems else f"plans: {len(problems)} problem(s)")
+    if problems:
+        sys.exit(1)
+
+
+NO_PLAN_SYNC = {"chat", "ask", "roles", "status", "plans-check"}
+
+
+def run_command(a) -> None:
+    """Run one command with the plans kept in vizneoprojects (shared/scrum_store.run_synced)."""
+    cmd = getattr(a, "cmd", None)
+    if cmd in NO_PLAN_SYNC:
+        a.fn(a)
+        return
+    store.run_synced(a.fn, a, cmd=cmd, project=getattr(a, "project", None), viz=viz_repo())
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="dis-agent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
@@ -1254,11 +1306,15 @@ def main() -> None:
     rv.add_argument("--where", help="with --rerun: where the reviewer reads the code (local worktree path, diff file)")
     rv.add_argument("--machine", help="with --rerun: run the reviewer on this machine (required when --where is a local path)")
     rv.add_argument("--as", dest="as_agent", choices=["claude", "codex", "agy", "deepseek"], help="with --rerun: hand the review to this agent instead of the role's default (when Codex stalls)")
+    lk = sub.add_parser("link-plans", help="keep this machine's plans in vizneoprojects (data/scrum/<project> becomes a link)"); lk.set_defaults(fn=cmd_link_plans)
+    lk.add_argument("--apply", action="store_true", help="do it (the default only shows what would happen)")
+    pc = sub.add_parser("plans-check", help="is everything this machine planned in vizneoprojects and pushed?"); pc.set_defaults(fn=cmd_plans_check)
+    pc.add_argument("--fetch", action="store_true", help="pull the repo first")
     a = ap.parse_args()
     if not a.cmd:
         a = ap.parse_args(["chat"])
     try:
-        a.fn(a)
+        run_command(a)
     except sf.PlanError as e:
         sys.exit(f"stopped: {e}")
 

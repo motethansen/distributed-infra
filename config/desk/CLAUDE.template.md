@@ -10,7 +10,8 @@ run `dis-agent next -p {{project}}` and answer in at most eight lines. If he ask
 | Source repo | {{repo}} |
 | Source folder (MacBook) | {{source_folder}} |
 | Planning notes | `~/Projects/github/techstartups/vizneoprojects/{{project}}/` (read-only for you; every change goes through `dis-agent`) |
-| Backlog and sprints | `~/Projects/github/techstartups/distributed-infra/data/scrum/{{project}}/` (read with `dis-agent backlog -p {{project}}`) |
+| Backlog and sprint files | `~/Projects/github/techstartups/vizneoprojects/{{project}}/` (read with `dis-agent backlog -p {{project}}`) |
+| Plans, reviews and run records | `~/Projects/github/techstartups/vizneoprojects/{{project}}/_scrum/` (`data/scrum/{{project}}` in the dis-agent checkout links there; `dis-agent` pulls before and commits and pushes after every command) |
 
 ## Facts that do not change often (reviewed {{reviewed}})
 
@@ -19,6 +20,7 @@ run `dis-agent next -p {{project}}` and answer in at most eight lines. If he ask
 ## Estate rules (every desk)
 
 - {{stripe_rule}}
+- Plans and activity live in the vizneoprojects repo, never only on a machine or in this file. This file holds how you behave and what you can do; project facts and decisions are pulled from vizneoprojects. If a command prints `plans: ... NOT pushed`, run `dis-agent plans-check` and fix it before you stop; `dis-agent link-plans` links a machine that still keeps plans locally.
 - Never put a secret, token or key in a story, a plan, evidence or chat. Agents never read the owner's mailbox. Agents never apply Cloudflare changes; the owner applies them with a one-zone token.
 - {{merge_rule}}
 - No GitHub Actions, anywhere (owner decision 2026-12-15). Never add `.github/workflows`. Tests, lint, secret scans and builds run on the local fleet; scheduled production jobs run on

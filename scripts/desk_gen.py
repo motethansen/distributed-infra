@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", action="append", help="limit --write to this project (repeatable)")
     ap.add_argument("--desks-root", default=os.environ.get("DESK_ROOT"), help="the folder holding scrum-desk* (default: the parent of this checkout)")
     ap.add_argument("--vantage", default=os.environ.get("VANTAGE_URL"), help="the Vantage Scrum page address to write into the desks")
+    ap.add_argument("--plans", action="store_true", help="with --check: also fail when this checkout keeps plans outside vizneoprojects or has unpushed ones")
     ap.add_argument("--facts-root", default=os.environ.get("DESK_FACTS_ROOT"),
                     help="where the private <project>/desk-facts.md files are (default: <desks root>/vizneoprojects)")
     ap.add_argument("--today", type=_date, help="YYYY-MM-DD: the day to measure 'not reviewed for 60 days' from (default: today)")
@@ -64,8 +65,13 @@ def main(argv: list[str] | None = None) -> int:
         found = dt.check(root, vantage=a.vantage, facts_root=facts_root, today=a.today)
     except dt.DeskError as e:
         sys.exit(str(e))
+    plan_problems = []
+    if a.plans:
+        from shared import scrum_store
+        plan_problems = scrum_store.check(Path(__file__).resolve().parent.parent, facts_root)
     if a.json:
-        print(json.dumps([f.__dict__ for f in found], indent=2))
+        print(json.dumps([f.__dict__ for f in found] + [{"kind": "plans_" + p["kind"], "detail": p["detail"]} for p in plan_problems], indent=2))
+        return 1 if (found or plan_problems) else 0
     elif not found:
         print(f"all desks match the template ({root})")
     else:
@@ -73,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
         for f in found:
             print("  " + f.line())
         print("\nFix a drifted desk with `scripts/desk_gen.py --write --only <project>`; change what every desk says in config/desk/CLAUDE.template.md.")
-    return 1 if found else 0
+    for p in plan_problems:
+        print(f"  plans {p['kind']:<16} {p['detail']}")
+    return 1 if (found or plan_problems) else 0
 
 
 if __name__ == "__main__":
