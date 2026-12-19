@@ -222,9 +222,15 @@ def pending(viz: Path, run=subprocess.run) -> list[str]:
 
 
 def has_upstream(viz: Path, run=subprocess.run) -> bool:
-    """The branch tracks a branch on origin: the guard, the ahead count and the push must all talk about the same remote."""
+    """The branch tracks origin/<the same branch name>: the guard, the ahead count and the push must all talk about the same remote branch."""
     r = _git(viz, "rev-parse", "--abbrev-ref", "@{u}", run=run)
-    return r.returncode == 0 and r.stdout.strip().startswith("origin/")
+    if r.returncode != 0:
+        return False
+    try:
+        branch = git_sync.current_branch(viz, run=run)
+    except git_sync.GitSyncError:
+        return False
+    return r.stdout.strip() == f"origin/{branch}"          # the push goes to origin/<this branch>: the guard must look at that same range
 
 
 def unpushed(viz: Path, run=subprocess.run) -> int:

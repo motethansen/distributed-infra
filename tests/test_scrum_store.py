@@ -499,3 +499,13 @@ def test_an_upstream_on_another_remote_is_refused(world):
     write(world["root"], "demo/S1/a.json", "{}")
     r = store.sync(v, "scrum plans: x (dis-agent)")
     assert r["committed"] and not r["pushed"] and "no upstream branch on origin" in r["error"]
+
+
+def test_an_upstream_with_another_branch_name_is_refused(world):
+    v = linked(world)
+    git(v, "push", "-q", "origin", "HEAD:staging")
+    git(v, "fetch", "-q", "origin")
+    git(v, "branch", "--set-upstream-to=origin/staging")
+    write(world["root"], "demo/S1/a.json", "{}")
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert r["committed"] and not r["pushed"] and "no upstream branch on origin" in r["error"]
