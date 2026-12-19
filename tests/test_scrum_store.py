@@ -489,3 +489,13 @@ def test_a_missing_upstream_is_an_error_not_a_silent_success(world):
     r = store.sync(v, "scrum plans: x (dis-agent)")
     assert r["committed"] and not r["pushed"] and "no upstream" in r["error"]
     assert "no_upstream" in [p["kind"] for p in store.check(world["root"], v)]
+
+
+def test_an_upstream_on_another_remote_is_refused(world):
+    v = linked(world)
+    git(v, "remote", "add", "backup", str(world["origin"]))
+    git(v, "fetch", "-q", "backup")
+    git(v, "branch", "--set-upstream-to=backup/main")
+    write(world["root"], "demo/S1/a.json", "{}")
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert r["committed"] and not r["pushed"] and "no upstream branch on origin" in r["error"]

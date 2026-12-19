@@ -222,7 +222,9 @@ def pending(viz: Path, run=subprocess.run) -> list[str]:
 
 
 def has_upstream(viz: Path, run=subprocess.run) -> bool:
-    return _git(viz, "rev-parse", "--abbrev-ref", "@{u}", run=run).returncode == 0
+    """The branch tracks a branch on origin: the guard, the ahead count and the push must all talk about the same remote."""
+    r = _git(viz, "rev-parse", "--abbrev-ref", "@{u}", run=run)
+    return r.returncode == 0 and r.stdout.strip().startswith("origin/")
 
 
 def unpushed(viz: Path, run=subprocess.run) -> int:
@@ -304,7 +306,7 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
             _commit(viz, files, message, run=run)
             res["committed"] = True
         if not has_upstream(viz, run=run):
-            res["error"] = f"{viz.name} has no upstream branch to push to; plans are {'committed' if res['committed'] else 'saved'} locally only"
+            res["error"] = f"{viz.name} has no upstream branch on origin to push to; plans are {'committed' if res['committed'] else 'saved'} locally only"
             return res
         ahead = unpushed(viz, run=run)
         if not ahead:
@@ -372,7 +374,7 @@ def check(root: Path, viz: Path, run=subprocess.run) -> list[dict]:
     if pend:
         problems.append({"kind": "uncommitted", "detail": f"{len(pend)} planning file(s) not committed, e.g. {pend[0]}"})
     if not has_upstream(viz, run=run):
-        problems.append({"kind": "no_upstream", "detail": f"{viz.name} has no upstream branch, so nothing it commits is pushed"})
+        problems.append({"kind": "no_upstream", "detail": f"{viz.name} has no upstream branch on origin, so nothing it commits is pushed"})
     ahead = unpushed(viz, run=run)
     if ahead:
         problems.append({"kind": "unpushed", "detail": f"{ahead} commit(s) in {viz.name} not pushed"})
