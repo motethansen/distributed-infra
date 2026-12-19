@@ -229,6 +229,8 @@ def default_branch(viz: Path, run=subprocess.run) -> str:
 
 def wrong_branch(viz: Path, run=subprocess.run) -> str | None:
     """A sentence when the notes clone is on a branch other than the default one (plans pushed there would never reach main), else None."""
+    if not git_sync.has_remote(viz, run=run):
+        return None                                      # no notes repo here (or no remote): there is nothing to sync, and nothing to say
     try:
         cur = git_sync.current_branch(viz, run=run)
     except git_sync.GitSyncError:
@@ -320,6 +322,8 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
     Returns {committed, pushed, files, error, retried}."""
     res = {"committed": False, "pushed": False, "files": [], "error": None, "retried": 0}
     try:
+        if not git_sync.has_remote(viz, run=run):
+            return res                                   # no notes repo here: `dis-agent plans-check` is where that is reported
         if _mid_rebase(viz, run=run):
             res["error"] = f"a rebase is in progress in {viz.name}; plans were not committed"
             res["files"] = pending(viz, run=run)

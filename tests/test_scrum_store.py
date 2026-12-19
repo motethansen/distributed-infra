@@ -556,3 +556,24 @@ def test_a_reading_command_still_runs_on_the_wrong_branch(world, monkeypatch, ca
 
     da.run_command(R)
     assert ran == [1] and "not 'main'" in capsys.readouterr().out
+
+
+def test_a_machine_without_a_notes_repo_runs_commands_quietly(tmp_path, monkeypatch, capsys):
+    import dis_agent as da
+    empty = tmp_path / "no-notes-repo-here"
+    empty.mkdir()
+    monkeypatch.setattr(da, "viz_repo", lambda: empty)
+    ran = []
+
+    class A:
+        cmd, project = "plan", "demo"
+        fn = staticmethod(lambda a: ran.append(1))
+
+    da.run_command(A)
+    assert ran == [1] and capsys.readouterr().out == ""
+    assert store.sync(empty, "scrum plans: x (dis-agent)")["error"] is None and store.wrong_branch(empty) is None
+
+
+def test_the_test_suite_never_points_at_the_real_notes_clone():
+    import dis_agent as da
+    assert "no-notes-repo" in str(da.viz_repo())
