@@ -82,7 +82,15 @@ After two failed attempts of the same task key, the third attempt goes to a stro
 - Conflict: today's failover lists for coding go to `agy` then `codex`, and `codex` is read-only here; those are not stronger. The rule needs its own ladder, not the failover list.
 - Privacy guard: escalation never moves private work to a non-private provider; escalating to Claude is allowed.
 - The condensed trace must be redacted like the budget note and capped in size.
-- DI-058 asked the owner whether a failing cheap run may fall back to a stronger model automatically or must stop and ask. That question is still open; this proposal needs the owner's answer before any story.
+- DI-058 asked the owner whether a failing cheap run may fall back to a stronger model automatically or must stop and ask. Owner answered on 2026-12-19: yes, automatically, with the choices below. It is still a proposal: no story is queued until the owner asks for one.
+
+Owner choices (2026-12-19):
+
+- **Strikes:** two failed attempts of the same task key on the cheap tier; the third attempt runs one tier up.
+- **What counts as a strike:** failing tests, a reviewer rejection, and infrastructure errors (timeouts, the 1800 s limit). A task that ends with no file edits or no PR does not count.
+- **After the stronger model fails, or when the first attempts already ran on the strongest allowed model:** stop. The story goes to `needs_human` with the cost and attempt summary from the budget guard. Opus is never used.
+- **Open point to settle when the story is written:** the desk rule says an orchestrator ConnectTimeout is a network blip, not a failed task. Proposed reading: an infrastructure error counts only when it ended a task row with a failed status; a lost connection to the orchestrator with no failed row counts as nothing. Needs the owner's yes.
+- **Still to ask:** whether the stronger attempt may exceed the story's soft cap, and whether the strike count resets when a story is replanned.
 
 ## 5. A read API for consumers (Vantage, n-agents)
 
