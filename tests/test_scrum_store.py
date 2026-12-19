@@ -416,8 +416,31 @@ def test_a_commit_that_never_got_out_is_pushed_by_the_next_command(world, capsys
     good = git(v, "remote", "get-url", "origin")
     git(v, "remote", "set-url", "origin", str(world["tmp"] / "nowhere.git"))
     write(world["root"], "demo/S1/a.json", "{}")
-    assert not store.sync(v, "m")["pushed"] and store.unpushed(v) == 1
+    assert not store.sync(v, "scrum plans: first (dis-agent)")["pushed"] and store.unpushed(v) == 1
     git(v, "remote", "set-url", "origin", good)
-    r = store.sync(v, "m")                                                     # nothing new to commit
+    r = store.sync(v, "scrum plans: second (dis-agent)")                       # nothing new to commit
     assert r["pushed"] and r["retried"] == 1 and store.unpushed(v) == 0
-    assert git(world["origin"], "log", "-1", "--format=%s", "main") == "m"
+    assert git(world["origin"], "log", "-1", "--format=%s", "main") == "scrum plans: first (dis-agent)"
+
+
+# ── review round 2 ───────────────────────────────────────────────────────────
+
+def test_someone_elses_unpushed_commit_is_never_published_for_them(world):
+    v = linked(world)
+    (v / "demo" / "product-backlog.md").write_text("# deliberate local work\n")
+    git(v, "commit", "-q", "-am", "wip: not for publishing yet")
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert not r["pushed"] and "not made by the plans sync" in r["error"]
+    assert "wip: not for publishing yet" not in git(world["origin"], "log", "--format=%s", "main")
+
+
+def test_many_conflict_copies_are_all_recognised_by_the_verification(world):
+    r, v = world["root"], world["viz"]
+    (v / "demo" / "_scrum" / "S1").mkdir(parents=True)
+    (v / "demo" / "_scrum" / "S1" / "p.json").write_text("repo")
+    for n in range(1, 61):
+        suffix = "" if n == 1 else f"-{n}"
+        (v / "demo" / "_scrum" / "S1" / f"p.json.from-m1{suffix}").write_text(f"earlier {n}")
+    write(r, "demo/S1/p.json", "this machine")
+    store.link(r, v, apply=True, machine="m1", day="d")                         # used to raise "did not reach"
+    assert (v / "demo" / "_scrum" / "S1" / "p.json.from-m1-61").read_text() == "this machine"

@@ -27,6 +27,7 @@ PLAN_FOLDER = "_scrum"
 DAILY_NAME = "_all"
 DAILY_TARGET = ("_scrum", "daily")
 NOT_RECORDED = ("*.textout.json",)
+COMMIT_PREFIX = "scrum plans: "
 _PLANNING_PATH = re.compile(r"^(?:[^/]+/_scrum/|_scrum/daily/)")
 
 
@@ -171,9 +172,14 @@ def _conflict_name(dest: Path, source: Path, machine: str) -> Path:
 
 
 def _twins(dest: Path, machine: str):
+    """The file itself and every .from-<machine> copy next to it, however many there are."""
     yield dest
-    for n in range(1, 50):
-        yield dest.with_name(f"{dest.name}.from-{machine}" + ("" if n == 1 else f"-{n}"))
+    if dest.parent.is_dir():
+        yield from sorted(dest.parent.glob(glob_escape(dest.name) + f".from-{glob_escape(machine)}*"))
+
+
+def glob_escape(text: str) -> str:
+    return re.sub(r"([\[\]*?])", r"[\1]", text)
 
 
 def _verify_copied(loc: Path, tgt: Path, machine: str) -> None:
@@ -274,6 +280,13 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
             return res
         ahead = unpushed(viz, run=run)
         if ahead:
+            others = [ln for ln in _git(viz, "log", "--format=%s", "@{u}..HEAD", run=run).stdout.splitlines()
+                      if not ln.startswith(COMMIT_PREFIX)]
+            if others:
+                # someone else's unpublished work (a deliberate local commit): never published on their behalf
+                res["error"] = (f"{len(others)} unpushed commit(s) in {viz.name} were not made by the plans sync "
+                                f"(e.g. '{others[0][:60]}'); push or drop them yourself")
+                return res
             res["retried"] = ahead
             git_sync.push_with_retry(viz, run=run)
             res["pushed"] = True
@@ -297,7 +310,7 @@ def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print)
         fn(args)
     finally:
         try:
-            r = sync(viz, f"scrum plans: {cmd}" + (f" {project}" if project else "") + " (dis-agent)")
+            r = sync(viz, f"{COMMIT_PREFIX}{cmd}" + (f" {project}" if project else "") + " (dis-agent)")
         except Exception as e:                          # noqa: BLE001
             r = {"committed": False, "pushed": False, "files": [], "error": f"{type(e).__name__}: {e}", "retried": 0}
         if r["pushed"] and r["files"]:
