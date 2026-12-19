@@ -444,3 +444,14 @@ def test_many_conflict_copies_are_all_recognised_by_the_verification(world):
     write(r, "demo/S1/p.json", "this machine")
     store.link(r, v, apply=True, machine="m1", day="d")                         # used to raise "did not reach"
     assert (v / "demo" / "_scrum" / "S1" / "p.json.from-m1-61").read_text() == "this machine"
+
+
+def test_a_new_plan_commit_does_not_carry_someone_elses_unpushed_commit_out(world):
+    v = linked(world)
+    (v / "demo" / "product-backlog.md").write_text("# deliberate local work\n")
+    git(v, "commit", "-q", "-am", "wip: not for publishing yet")
+    write(world["root"], "demo/S1/a.json", "{}")
+    r = store.sync(v, "scrum plans: plan demo (dis-agent)")
+    assert r["committed"] and not r["pushed"] and "not made by the plans sync" in r["error"]
+    assert "wip: not for publishing yet" not in git(world["origin"], "log", "--format=%s", "main")
+    assert "scrum plans: plan demo (dis-agent)" not in git(world["origin"], "log", "--format=%s", "main")

@@ -250,8 +250,8 @@ def refresh(viz: Path, run=subprocess.run) -> str | None:
         return f"could not pull {viz.name}: {detail[:160]}"
 
 
-def _commit_and_push(viz: Path, files: list[str], message: str, run=subprocess.run) -> None:
-    """Stage exactly `files` (a deleted or renamed-away file too), commit only them, push with retry."""
+def _commit(viz: Path, files: list[str], message: str, run=subprocess.run) -> None:
+    """Stage exactly `files` (a deleted or renamed-away file too) and commit only them."""
     present = [f for f in files if (viz / f).exists()]          # a file that is gone is committed as a deletion by the pathspec below
     if present:
         add = _git(viz, "add", "-A", "--", *present, run=run)
@@ -260,11 +260,24 @@ def _commit_and_push(viz: Path, files: list[str], message: str, run=subprocess.r
     commit = _git(viz, "commit", "-q", "-m", message, "--", *files, run=run)
     if commit.returncode != 0:
         raise git_sync.GitSyncError("git commit failed", (commit.stderr or commit.stdout or "").strip())
-    git_sync.push_with_retry(viz, run=run)
+
+
+def _foreign_outgoing(viz: Path, run=subprocess.run) -> list[str]:
+    """Subjects of the unpushed commits that the plans sync did not make (someone's deliberate local work)."""
+    out = _git(viz, "log", "--format=%s", "@{u}..HEAD", run=run)
+    if out.returncode != 0:
+        return []
+    return [ln for ln in out.stdout.splitlines() if not ln.startswith(COMMIT_PREFIX)]
+
+
+def _foreign_error(viz: Path, others: list[str]) -> str:
+    return (f"{len(others)} unpushed commit(s) in {viz.name} were not made by the plans sync "
+            f"(e.g. '{others[0][:60]}'); push or drop them yourself")
 
 
 def sync(viz: Path, message: str, run=subprocess.run) -> dict:
-    """Commit and push the pending planning files, and only those; also push earlier commits that never got out.
+    """Commit the pending planning files, and only those, then push. Also pushes earlier commits of the plans sync that never got out.
+    Nothing is pushed while the outgoing range holds a commit this sync did not make: that is someone's unpublished work.
     Returns {committed, pushed, files, error, retried}."""
     res = {"committed": False, "pushed": False, "files": [], "error": None, "retried": 0}
     try:
@@ -274,25 +287,22 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
             return res
         files = pending(viz, run=run)
         res["files"] = files
+        others = _foreign_outgoing(viz, run=run)                # looked at BEFORE our own commit joins the range
         if files:
-            _commit_and_push(viz, files, message, run=run)
-            res.update(committed=True, pushed=True)
-            return res
+            _commit(viz, files, message, run=run)
+            res["committed"] = True
         ahead = unpushed(viz, run=run)
-        if ahead:
-            others = [ln for ln in _git(viz, "log", "--format=%s", "@{u}..HEAD", run=run).stdout.splitlines()
-                      if not ln.startswith(COMMIT_PREFIX)]
-            if others:
-                # someone else's unpublished work (a deliberate local commit): never published on their behalf
-                res["error"] = (f"{len(others)} unpushed commit(s) in {viz.name} were not made by the plans sync "
-                                f"(e.g. '{others[0][:60]}'); push or drop them yourself")
-                return res
+        if not ahead:
+            return res
+        if others:
+            res["error"] = _foreign_error(viz, others)
+            return res
+        if not files:
             res["retried"] = ahead
-            git_sync.push_with_retry(viz, run=run)
-            res["pushed"] = True
+        git_sync.push_with_retry(viz, run=run)
+        res["pushed"] = True
         return res
     except git_sync.PushFailedError as e:
-        res["committed"] = bool(res["files"]) or res["retried"] > 0
         res["error"] = ((e.stderr or str(e)).strip().splitlines() or ["push failed"])[-1]
         return res
     except (git_sync.GitSyncError, subprocess.SubprocessError, OSError) as e:
