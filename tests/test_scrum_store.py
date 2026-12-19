@@ -509,3 +509,18 @@ def test_an_upstream_with_another_branch_name_is_refused(world):
     write(world["root"], "demo/S1/a.json", "{}")
     r = store.sync(v, "scrum plans: x (dis-agent)")
     assert r["committed"] and not r["pushed"] and "no upstream branch on origin" in r["error"]
+
+
+# ── the notes clone must be on its default branch ────────────────────────────
+
+def test_a_notes_clone_on_a_feature_branch_is_left_alone(world):
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/something")
+    write(world["root"], "demo/S1/a.json", "{}")
+    assert "not 'main'" in store.refresh(v)
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert not r["committed"] and not r["pushed"] and "feature/something" in r["error"] and r["files"]
+    assert git(v, "log", "-1", "--format=%s") == "seed"                        # nothing was committed on the feature branch
+    assert "wrong_branch" in [p["kind"] for p in store.check(world["root"], v)]
+    git(v, "checkout", "-q", "main")
+    assert store.sync(v, "scrum plans: x (dis-agent)")["pushed"]               # back on main, the plans go out
