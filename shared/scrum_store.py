@@ -357,9 +357,13 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
         return res
 
 
-def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print) -> None:
+def run_synced(fn, args, *, cmd: str, project: str | None, viz: Path, out=print, read_only: bool = False) -> None:
     """Run fn(args) with the plans kept in vizneoprojects: pull first, commit and push what it wrote afterwards, even when it stops.
     The command's own result (return, exception or exit) is never changed or hidden."""
+    blocked = wrong_branch(viz)
+    if blocked and not read_only:
+        # a command that writes plans or backlog rows would write them onto a branch that never reaches main
+        sys.exit(f"stopped: {blocked}")
     problem = refresh(viz)
     if problem:
         out(f"  plans: {problem}; carrying on with this machine's copy")

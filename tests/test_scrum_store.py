@@ -524,3 +524,35 @@ def test_a_notes_clone_on_a_feature_branch_is_left_alone(world):
     assert "wrong_branch" in [p["kind"] for p in store.check(world["root"], v)]
     git(v, "checkout", "-q", "main")
     assert store.sync(v, "scrum plans: x (dis-agent)")["pushed"]               # back on main, the plans go out
+
+
+def test_a_writing_command_stops_on_the_wrong_branch_before_it_writes(world, monkeypatch):
+    import dis_agent as da
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/x")
+    monkeypatch.setattr(da, "viz_repo", lambda: v)
+    ran = []
+
+    class W:
+        cmd, project = "plan", "demo"
+        fn = staticmethod(lambda a: (ran.append(1), write(world["root"], "demo/S1/p.plan.json", "{}")))
+
+    with pytest.raises(SystemExit) as e:
+        da.run_command(W)
+    assert "not 'main'" in str(e.value) and ran == []
+    assert not (v / "demo" / "_scrum" / "S1" / "p.plan.json").exists()
+
+
+def test_a_reading_command_still_runs_on_the_wrong_branch(world, monkeypatch, capsys):
+    import dis_agent as da
+    v = linked(world)
+    git(v, "checkout", "-q", "-b", "feature/x")
+    monkeypatch.setattr(da, "viz_repo", lambda: v)
+    ran = []
+
+    class R:
+        cmd, project = "next", None
+        fn = staticmethod(lambda a: ran.append(1))
+
+    da.run_command(R)
+    assert ran == [1] and "not 'main'" in capsys.readouterr().out

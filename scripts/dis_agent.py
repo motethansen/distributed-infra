@@ -1211,6 +1211,7 @@ def cmd_plans_check(a) -> None:
 
 
 NO_PLAN_SYNC = {"chat", "ask", "roles", "status", "plans-check"}
+READ_ONLY_COMMANDS = {"next", "backlog", "scrum", "proposal", "responses"}      # still run on a wrong branch (with a warning); every other command stops
 
 
 def run_command(a) -> None:
@@ -1219,7 +1220,8 @@ def run_command(a) -> None:
     if cmd in NO_PLAN_SYNC:
         a.fn(a)
         return
-    store.run_synced(a.fn, a, cmd=cmd, project=getattr(a, "project", None), viz=viz_repo())
+    store.run_synced(a.fn, a, cmd=cmd, project=getattr(a, "project", None), viz=viz_repo(),
+                     read_only=cmd in READ_ONLY_COMMANDS or (cmd == "review" and not getattr(a, "rerun", False)))
 
 
 def main() -> None:
