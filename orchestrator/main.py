@@ -935,9 +935,9 @@ async def escalate_task(
 
 # A status code counts only as a separate word: "build 14012" and "/tmp/job4290/out" are not a 401 or a 429.
 # The usage-limit check runs first, so "429: authentication service rate limit exceeded" is a limit, not a sign-in.
-_LIMIT_REASON = re.compile(r"usage limit|rate limit|quota|(?<![\w/.\-])429(?![\w/\-])")
+_LIMIT_REASON = re.compile(r"usage limit|rate limit|quota|(?<![\w/\\.\-])429(?![\w/\\\-])")
 _LOGIN_REASON = re.compile(
-    r"not logged in|please run /login|unauthori[sz]ed|invalid api key|authentication|(?<![\w/.\-])401(?![\w/\-])")
+    r"not logged in|please run /login|unauthori[sz]ed|invalid api key|authentication|(?<![\w/\\.\-])401(?![\w/\\\-])")
 
 
 def _tilde(path: Path) -> str:

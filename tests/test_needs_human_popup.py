@@ -30,6 +30,8 @@ def test_the_instruction_follows_the_reason_and_comes_first(mod, notes, expected
 @pytest.mark.parametrize("notes,expected", [
     ("build 14012 failed", "Ask the scrum desk for molbot to fix it"),
     ("/tmp/job4290/output missing", "Ask the scrum desk for molbot to fix it"),
+    ("C:\\jobs\\429\\output missing", "Ask the scrum desk for molbot to fix it"),
+    ("C:\\jobs\\401\\output missing", "Ask the scrum desk for molbot to fix it"),
     ("HTTP 429: authentication service rate limit exceeded", "The claude usage limit is reached"),
     ("HTTP 429 too many requests", "The claude usage limit is reached"),
     ("HTTP 401 from the API", "Sign the claude CLI in again on worker-1"),
