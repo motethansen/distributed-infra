@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -922,13 +923,54 @@ async def escalate_task(
         raise HTTPException(status_code=404, detail="Task not found")
 
     # ── macOS notification on the orchestrator machine ───────────────────────
+    what = " ".join(x for x in (task.project, task.story) if x) or (task.payload or {}).get("type", task.type)
     _notify(
         title="⚠️ Task needs your attention",
-        subtitle=f"{task_id[:8]}  ·  {(task.payload or {}).get('type', task.type)}",
-        message=action or notes or "A task requires human action — run: da › review",
+        subtitle=f"{what}  ·  {task_id[:8]}",
+        message=_popup_message(task, notes, action),
     )
 
     return task
+
+
+# A status code counts only as a separate word: "build 14012" and "/tmp/job4290/out" are not a 401 or a 429.
+# The usage-limit check runs first, so "429: authentication service rate limit exceeded" is a limit, not a sign-in.
+_LIMIT_REASON = re.compile(r"usage limit|rate limit|quota|(?<![\w/\\.\-])429(?![\w/\\\-])")
+_LOGIN_REASON = re.compile(
+    r"not logged in|please run /login|unauthori[sz]ed|invalid api key|authentication|(?<![\w/\\.\-])401(?![\w/\\\-])")
+
+
+def _tilde(path: Path) -> str:
+    """Shorten the home folder to ~, only when the path really is inside it."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _popup_message(task: Task, notes: str, action: str) -> str:
+    """What the owner should do, then why. The action comes first because macOS cuts a long banner off."""
+    agent = task.agent or (task.payload or {}).get("agent") or "agent"
+    machine = task.assigned_to or "the worker"
+    desk = f"Ask the scrum desk for {task.project}" if task.project else None
+    da = _tilde(Path(__file__).resolve().parents[1] / "da")
+    reason = (notes or "").lower()
+    if action:
+        do = action
+    elif _LIMIT_REASON.search(reason):
+        do = f"The {agent} usage limit is reached. Wait for the reset, or use another agent."
+    elif _LOGIN_REASON.search(reason):
+        do = f"Sign the {agent} CLI in again on {machine}, then queue the task again."
+    elif "stale" in reason or "worker lost" in reason:
+        do = f"Check the worker on {machine}, then queue the task again."
+    elif desk and "timed out" in reason:
+        do = f"{desk} to find what takes the time, or to split the step."
+    elif desk:
+        do = f"{desk} to fix it before queuing it again."
+    else:
+        do = f"Start {da} and type: failures"
+    why = " ".join((notes or "").split())
+    return f"Do this: {do}" + (f" Why: {why}" if why else "")
 
 
 def _notify(title: str, subtitle: str, message: str) -> None:
@@ -936,7 +978,8 @@ def _notify(title: str, subtitle: str, message: str) -> None:
     try:
         # Escape double quotes for AppleScript
         def esc(s: str) -> str:
-            return s.replace("\\", "\\\\").replace('"', '\\"')[:200]
+            # cut first: cutting after escaping can leave half an escape and lose the whole pop-up
+            return s[:200].replace("\\", "\\\\").replace('"', '\\"')
 
         script = (
             f'display notification "{esc(message)}" '
