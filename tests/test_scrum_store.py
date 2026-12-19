@@ -465,3 +465,27 @@ def test_a_commit_that_borrowed_the_prefix_but_touches_other_files_is_not_ours(w
     r = store.sync(v, "scrum plans: plan demo (dis-agent)")
     assert not r["pushed"] and "not made by the plans sync" in r["error"]
     assert "scrum plans: unfinished work" not in git(world["origin"], "log", "--format=%s", "main")
+
+
+def test_a_merge_commit_is_never_published_by_the_sync(world):
+    v, o = linked(world), world["other"]
+    git(v, "checkout", "-q", "-b", "side")
+    (v / "demo" / "side.txt").write_text("x")
+    git(v, "add", "-A")
+    git(v, "commit", "-q", "-m", "scrum plans: side (dis-agent)")
+    git(v, "checkout", "-q", "main")
+    (v / "demo" / "_scrum" / "m.json").write_text("{}")
+    git(v, "add", "-A")
+    git(v, "commit", "-q", "-m", "scrum plans: main side (dis-agent)")
+    git(v, "merge", "-q", "--no-ff", "-m", "scrum plans: merged by hand", "side")
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert not r["pushed"] and "not made by the plans sync" in r["error"]
+
+
+def test_a_missing_upstream_is_an_error_not_a_silent_success(world):
+    v = linked(world)
+    git(v, "branch", "--unset-upstream")
+    write(world["root"], "demo/S1/a.json", "{}")
+    r = store.sync(v, "scrum plans: x (dis-agent)")
+    assert r["committed"] and not r["pushed"] and "no upstream" in r["error"]
+    assert "no_upstream" in [p["kind"] for p in store.check(world["root"], v)]

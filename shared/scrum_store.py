@@ -221,6 +221,10 @@ def pending(viz: Path, run=subprocess.run) -> list[str]:
     return sorted(set(paths))
 
 
+def has_upstream(viz: Path, run=subprocess.run) -> bool:
+    return _git(viz, "rev-parse", "--abbrev-ref", "@{u}", run=run).returncode == 0
+
+
 def unpushed(viz: Path, run=subprocess.run) -> int:
     r = _git(viz, "rev-list", "--count", "@{u}..HEAD", run=run)
     return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
@@ -268,7 +272,8 @@ def _foreign_outgoing(viz: Path, run=subprocess.run) -> list[str]:
     out = _git(viz, "log", "--format=%x01%s", "--name-only", "@{u}..HEAD", run=run)
     if out.returncode != 0:
         return []
-    foreign = []
+    foreign = [f"{ln} (a merge commit)" for ln in
+               _git(viz, "log", "--merges", "--format=%s", "@{u}..HEAD", run=run).stdout.splitlines()]      # the sync makes none
     for block in out.stdout.split("\x01")[1:]:
         lines = block.split("\n")
         subject, files = lines[0], [ln for ln in lines[1:] if ln.strip()]
@@ -298,6 +303,9 @@ def sync(viz: Path, message: str, run=subprocess.run) -> dict:
         if files:
             _commit(viz, files, message, run=run)
             res["committed"] = True
+        if not has_upstream(viz, run=run):
+            res["error"] = f"{viz.name} has no upstream branch to push to; plans are {'committed' if res['committed'] else 'saved'} locally only"
+            return res
         ahead = unpushed(viz, run=run)
         if not ahead:
             return res
@@ -363,6 +371,8 @@ def check(root: Path, viz: Path, run=subprocess.run) -> list[dict]:
     pend = pending(viz, run=run)
     if pend:
         problems.append({"kind": "uncommitted", "detail": f"{len(pend)} planning file(s) not committed, e.g. {pend[0]}"})
+    if not has_upstream(viz, run=run):
+        problems.append({"kind": "no_upstream", "detail": f"{viz.name} has no upstream branch, so nothing it commits is pushed"})
     ahead = unpushed(viz, run=run)
     if ahead:
         problems.append({"kind": "unpushed", "detail": f"{ahead} commit(s) in {viz.name} not pushed"})
