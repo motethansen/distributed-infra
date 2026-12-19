@@ -65,12 +65,13 @@ Gap: `config/routing.yaml` names models but has no tier.
 
 Gap: nothing caps a story. The only caps are the monthly Opus role cap and, in experiments, a per-run flag.
 
-- Config per project in `config/scrum_projects.yaml`: `budget: {soft_usd, hard_usd}`. Absent means off (default off). Tests prove nothing changes when it is absent.
+- Config per project in `config/scrum_projects.yaml`: `budget: {soft_usd, hard_usd, sprint_usd}`. Absent means off (default off); `sprint_usd` is optional and informational (a sprint total to report against; nothing stops at it). Tests prove nothing changes when it is absent.
 - Soft cap crossed: the story is flagged on the usage summary and the board digest; nothing stops.
 - At 80% of the hard cap: no more retries or reruns for the story (a new row with `attempt` above 1 is refused), the story's open tasks go to `needs_human`, and a note of at most 600 characters is attached: which task keys failed, the last error line of each, the attempts, the cost so far. The note is redacted of anything that looks like a secret. The backlog row is not edited; the story shows as needs_human in the usage summary.
 - At 100% of the hard cap no new task for the story starts.
 - Cost is read from rows as story 1 defines it. Rows with no cost do not count as zero: the guard works on known cost and marks the story "cost incomplete".
 - `budget_exceeded` is set on rows written after the cap.
+- Guard events are recorded, not only acted on: a small table in the orchestrator's existing database (no new database) with `story`, `sprint`, `project`, `at`, `kind` (`soft_flag`, `stop_80`, `block_100`, `strike_escalation`), and `cost_usd_at_event` (null when cost is incomplete). No free text and nothing redacted needs storing; the 600-character note stays on the story. Test: each kind writes one event, once.
 - Tests: off by default; soft flag; 80% stops retries and writes the note; 100% blocks; incomplete cost marked; redaction.
 - Reading of the request to check: the 80% trigger is on the hard cap, the soft cap only warns.
 
@@ -97,7 +98,11 @@ Owner choices (2026-12-19):
 
 Gap: `GET /tasks/{id}` returns the whole task row and `GET /scrum/usage` returns grouped sums. No documented, tested per-call shape exists.
 
-- One read-only endpoint, for example `GET /usage/calls`, returning JSON with a `schema` version and rows with: ids (`story`, `sprint`, `project`, `role`, `agent`, `task_key`), `model`, `tier`, `tokens` (`fresh`, `cache_read`, `cache_write`, `out`, `reasoning`), `cost_usd`, `cost_basis`, `cache_savings_usd`, `pricing_version`, `latency_seconds`, `attempt`, `is_rework`, `status`, `budget_exceeded`. Filters: story, sprint, project, since, until, limit with a cursor.
+- Read-only endpoints, all with `schema_version` at the top of every payload (a string; bumped on any change of the keys):
+  - `GET /usage/calls`: one row per call with ids (`story`, `sprint`, `project`, `role`, `agent`, `task_key`), `model`, `tier`, `tokens` (`fresh`, `cache_read`, `cache_write`, `out`, `reasoning`), `cost_usd`, `cost_basis`, `cache_savings_usd`, `pricing_version`, `latency_seconds`, `attempt`, `is_rework`, `status`, `budget_exceeded`, `finished_at`. Filters: story, sprint, project, since, until, limit with a cursor.
+  - `GET /usage/stories`: per story `story`, `project`, `sprint`, `cap_usd` as `{soft, hard}` (null when no budget is configured), `spent_usd` (known cost over all attempts), `cost_incomplete` (true when any row has no cost), `rows_without_cost`, and `attempts[]`. Each attempt has `task_key`, `n` (the attempt number of that task key, as DI-126 counts it), `cost_usd`, `rework` (bool), `tier`, `tokens` (`fresh`, `cache_read`, `cache_write`, `out`, `reasoning`) and `finished_at`.
+  - `GET /usage/sprints`: per sprint `project`, `sprint`, `budget_usd` (the optional `sprint_usd`, else null), `spent_usd`, `cost_incomplete`, `guard_events[]` (as recorded by story 4) and `pricing_versions[]` (every version that priced a row of the sprint).
+  - Story `points` and the story's closed flag are NOT in this API. They live in the private planning repo, which this public repo does not read. The consumer (Vantage) joins them from its own board data.
 - Fresh input: for Claude, `agents/claude_agent.py` stores `tokens_in` as the uncached input only (cache read and write are separate columns), so fresh = `tokens_in`. The board note in `orchestrator/main.py` still says Claude `tokens_in` includes the cached re-read, and DI-058's 98.8% input figure was measured before this was pinned down. The story must settle, per provider and per period, what `tokens_in` means, correct the note, and say in the documentation which rows are which. For Codex (one total) and Antigravity (total includes thinking) fresh input is null. `reasoning` is filled only where a provider reports it (a new nullable column), else null.
 - Access follows `GET /scrum/usage` (same secret-key rule); the endpoint changes nothing.
 - Every field the system does not know is `null`; zero is used only for a measured zero. `latency_seconds` is `finished_at - started_at`, null when either is missing.
