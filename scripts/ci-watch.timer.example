@@ -1,0 +1,11 @@
+# systemd USER timer for ci-watch.service: every 5 minutes.
+[Unit]
+Description=Check open pull requests every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

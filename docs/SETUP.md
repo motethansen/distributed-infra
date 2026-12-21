@@ -72,7 +72,7 @@ Or use the interactive CLI: `./da` (type `help`). `GET /health` needs no key; ev
 .venv/bin/python -m pytest -q          # ~450 tests, about 20 seconds, no network, no secrets
 ```
 
-CI runs the same suite on Python 3.11 and 3.12, plus a secret scan (`.github/workflows/ci.yml`).
+CI runs the same suite on Python 3.11 and 3.12, plus a secret scan, on your own machines: `scripts/ci.sh` (see [local-ci.md](local-ci.md)). There is no GitHub Actions workflow.
 Before pushing, run `scripts/check-secrets.sh` (needs [gitleaks](https://github.com/gitleaks/gitleaks); `brew install gitleaks`)
 and install the commit hook once with `scripts/install-git-hooks.sh`.
 

@@ -1,4 +1,4 @@
-"""DI-083: the CI secret-scan judges a pull request on its own commits (workflow, check-secrets.sh, docs)."""
+"""DI-083, carried over to the local CI (DI-125): a pull request is judged on its own commits (ci.sh, check-secrets.sh, docs)."""
 import os
 import re
 import shutil
@@ -6,83 +6,36 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-WF = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
-SCAN = WF["jobs"]["secret-scan"]
-SCAN_TEXT = yaml.safe_dump(SCAN)
-# PyYAML parses the key `on` as True.
-TRIGGERS = WF.get("on", WF.get(True))
+CI = (ROOT / "scripts" / "ci.sh").read_text()
 needs_gitleaks = pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks not installed")
 
 # Built at run time so this file itself is never a finding.
 TAILNET = ".".join(["100", "101", "102", "103"])
 
 
-def steps_text(pred):
-    return "\n".join(s.get("run", "") for s in SCAN["steps"] if pred(s))
+def test_there_is_no_github_actions_workflow():
+    workflows = ROOT / ".github" / "workflows"
+    assert not workflows.exists() or not any(workflows.iterdir())
 
 
-def test_triggers_include_pull_request_push_and_weekly_cron():
-    assert "pull_request" in TRIGGERS and "push" in TRIGGERS
-    crons = [c["cron"] for c in TRIGGERS["schedule"]]
-    assert crons and all(len(c.split()) == 5 for c in crons)
+def test_ci_scans_the_merge_base_range_and_never_all_refs():
+    assert "merge-base" in CI and '"$merge_base..HEAD"' in CI
+    assert "--full-history HEAD" in CI
+    for line in CI.splitlines():
+        if '" detect ' in line:
+            assert "--log-opts" in line, line
+    assert "--all" not in CI and "--branches" not in CI and "--remotes" not in CI
 
 
-def test_pr_scan_uses_merge_base_range_and_full_history():
-    pr = [s for s in SCAN["steps"] if "pull_request" in str(s.get("if", "")) and "!=" not in str(s.get("if", ""))]
-    assert pr, "no step restricted to pull_request events"
-    run = "\n".join(s["run"] for s in pr)
-    assert "merge-base" in run and "--log-opts" in run and ".." in run
-    assert "gitleaks" in run
-    checkout = [s for s in SCAN["steps"] if str(s.get("uses", "")).startswith("actions/checkout")][0]
-    assert checkout["with"]["fetch-depth"] in (0, "0")
+def test_gitleaks_version_pin_and_checksums_stay():
+    assert 'GITLEAKS_VERSION="8.30.1"' in CI
+    assert len(re.findall(r"sum=[0-9a-f]{64} ;;", CI)) == 4
 
 
-def test_pr_scan_does_not_scan_all_refs():
-    pr = [s for s in SCAN["steps"] if "pull_request" in str(s.get("if", "")) and "!=" not in str(s.get("if", ""))]
-    run = "\n".join(s["run"] for s in pr)
-    assert "--all" not in run
-    # every gitleaks detect invocation must carry --log-opts (a bare one scans every ref)
-    for line in SCAN_TEXT.splitlines():
-        pass
-    for s in SCAN["steps"]:
-        for ln in s.get("run", "").splitlines():
-            if "gitleaks detect" in ln:
-                assert "--log-opts" in ln, ln
-
-
-def test_non_pr_scan_is_head_only_never_all_branches():
-    run = steps_text(lambda s: "!= 'pull_request'" in str(s.get("if", "")))
-    assert "gitleaks detect" in run and "HEAD" in run
-    assert "--all" not in run and "--branches" not in run and "--remotes" not in run
-
-
-def test_pushes_scanned_only_on_main():
-    cond = str(SCAN.get("if", ""))
-    assert "refs/heads/main" in cond and "push" in cond
-
-
-def test_gitleaks_version_pin_stays():
-    assert "8.30.1" in SCAN_TEXT
-
-
-def test_test_job_unchanged_against_main():
-    old = subprocess.run(["git", "-C", str(ROOT), "show", "origin/main:.github/workflows/ci.yml"],
-                         capture_output=True, text=True)
-    if old.returncode != 0:
-        pytest.skip("origin/main not available")
-    assert yaml.safe_load(old.stdout)["jobs"]["test"] == WF["jobs"]["test"]
-
-
-def test_gitleaks_config_and_ignore_untouched_vs_main():
-    r = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", "origin/main...HEAD"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        pytest.skip("origin/main not available")
-    changed = r.stdout.split()
-    assert ".gitleaks.toml" not in changed and ".gitleaksignore" not in changed
+def test_ci_runs_both_python_versions_by_default():
+    assert 'PYTHONS="${CI_PYTHONS:-3.11 3.12}"' in CI
 
 
 def test_check_secrets_history_still_covers_commits_and_documents_range():
@@ -95,14 +48,13 @@ def test_check_secrets_history_still_covers_commits_and_documents_range():
 
 def test_docs_explain_pr_scope_main_full_and_finding_handling():
     full = (ROOT / "docs" / "SECURITY.md").read_text().lower()
-    start = full.index("secret-scan` job scans") if "secret-scan` job scans" in full else 0
+    start = full.index("what the ci secret scan covers")
     end = full.find("also enable", start)
-    doc = full[start:end if end > start else start + 1500]          # the CI section, not the older incident-response text
-    assert "own commits" in doc or "commits of the pr" in doc
-    assert "main" in doc and "placeholder" in doc or "<mac-mini-ip>" in doc
+    doc = full[start:end]
+    assert "commits of the pr" in doc
+    assert "weekly" in doc and "placeholder" in doc
     assert "allowlist" in doc
     assert "rewrite" in doc, "docs must say never to rewrite public history without the owner"
-
 
 # --- behaviour, with real gitleaks in throwaway repos -------------------------------------------------------
 
@@ -161,3 +113,30 @@ def test_history_covers_head_history_every_commit_but_not_other_branches(repo):
     (repo / "old.txt").write_text("fixed\n")
     git(repo, "add", "old.txt"); git(repo, "commit", "-qm", "fix")
     assert run_check(repo, "--history").returncode != 0           # old commit still found: every commit
+
+
+def run_ci(repo, *args, env=None):
+    return subprocess.run(["bash", str(ROOT / "scripts" / "ci.sh"), "--repo", str(repo), *args],
+                          capture_output=True, text=True, env=env or ENV)
+
+
+@needs_gitleaks
+def test_ci_secret_stage_goes_red_only_for_the_branch_that_leaks(repo):
+    branch_with(repo, "other", f"addr {TAILNET}\n")
+    branch_with(repo, "mine", "harmless\n")
+    git(repo, "checkout", "-q", "mine")
+    ok = run_ci(repo, "--only", "secrets", "--base", "main")
+    assert ok.returncode == 0 and "ci: RESULT PASS" in ok.stdout, ok.stdout + ok.stderr
+    git(repo, "checkout", "-q", "other")
+    red = run_ci(repo, "--only", "secrets", "--base", "main")
+    assert red.returncode == 1 and "ci: RESULT FAIL" in red.stdout
+
+
+def test_ci_fails_when_a_python_is_missing(tmp_path):
+    r = run_ci(tmp_path, "--only", "tests", env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "CI_PYTHONS": "9.99"})
+    assert r.returncode == 1 and "ci: FAIL tests py9.99" in r.stdout
+
+
+def test_ci_fails_without_a_merge_base(repo):
+    r = run_ci(repo, "--only", "secrets", "--base", "origin/nowhere")
+    assert r.returncode == 1 and "no merge base" in r.stdout

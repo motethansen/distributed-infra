@@ -1,0 +1,18 @@
+# systemd USER unit: the local CI watcher (scripts/ci_watch.py), on the machine that normally runs CI.
+# Needs `gh` signed in for this user. Holds no secrets.
+#
+# Install (replace the paths with your checkout):
+#   cp scripts/ci-watch.service.example ~/.config/systemd/user/ci-watch.service
+#   cp scripts/ci-watch.timer.example   ~/.config/systemd/user/ci-watch.timer
+#   systemctl --user daemon-reload && systemctl --user enable --now ci-watch.timer
+# See what it would do:  python3 scripts/ci_watch.py --dry-run
+[Unit]
+Description=Local CI for open pull requests
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/distributed-infra
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/Projects/distributed-infra/scripts/ci_watch.py
+TimeoutStartSec=2h
+Nice=10
