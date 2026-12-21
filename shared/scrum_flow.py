@@ -42,6 +42,23 @@ class WaitTimeout(PlanError):
     """FleetClient.wait gave up before the tasks reached a terminal state."""
 
 
+# A dev, test or review task runs real test suites; some take ten minutes a run, so 1800 s ended good work.
+STORY_TIMEOUT_SECS = 3600
+
+
+def story_timeout(project_cfg: dict | None = None) -> int:
+    """Seconds a story task may run: STORY_TIMEOUT_SECS in the environment, else the project's `task_timeout`
+    in config/scrum_projects.yaml, else STORY_TIMEOUT_SECS above. A value that is not a positive number is ignored."""
+    for raw in (os.environ.get("STORY_TIMEOUT_SECS"), (project_cfg or {}).get("task_timeout")):
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return n
+    return STORY_TIMEOUT_SECS
+
+
 def integrate_timeout() -> int:
     """Seconds the integrator task may run; read from INTEGRATE_TIMEOUT_SECS at call time so it can be changed per run."""
     try:
@@ -580,6 +597,7 @@ def dispatch(c: FleetClient, project: str, sprint: str, story: dict, tasks: list
     after it reports done, and the step fails unless the head moved."""
     branch = story_branch(project, sprint, story)
     layers = waves(tasks)
+    limit = story_timeout(project_cfg)
     if not go:
         for i, layer in enumerate(layers, 1):
             say(f"wave {i}: " + ", ".join(f"{t['key']}[{t['role']}]" for t in layer))
@@ -592,9 +610,9 @@ def dispatch(c: FleetClient, project: str, sprint: str, story: dict, tasks: list
 
     def run(role: str, prompt: str, key: str, label: str, machine=None, required=False, as_agent=None) -> dict:
         r = c.queue(tags(project, sprint, story["id"], role, approved, as_agent, cwd, machine, required,
-                         prompt=prompt, timeout=1800, flow_key=key), label)
+                         prompt=prompt, timeout=limit, flow_key=key), label)
         say(f"queued {key} [{role}] -> {r['id'][:8]}")
-        done = c.wait([r["id"]], sleep=sleep)[r["id"]]
+        done = c.wait([r["id"]], timeout=limit + 120, sleep=sleep)[r["id"]]
         ran = _agent_of(done)
         log.append({"key": key, "role": role, "task_id": r["id"], "status": done["status"], "agent": ran})
         say(f"{key} [{role}] {done['status']} on {ran or '?'}")
@@ -607,12 +625,12 @@ def dispatch(c: FleetClient, project: str, sprint: str, story: dict, tasks: list
         for t in group:
             prompt = t["prompt"] + _carry(results, t["depends_on"])
             r = c.queue(tags(project, sprint, story["id"], t["role"], approved, None, cwd, t.get("machine"),
-                             t.get("machine_required", False), prompt=prompt, timeout=1800, flow_key=t["key"]),
+                             t.get("machine_required", False), prompt=prompt, timeout=limit, flow_key=t["key"]),
                         f"{t['role']} {story['id']} {t['key']}")
             queued[r["id"]] = t
             say(f"queued {t['key']} [{t['role']}] -> {r['id'][:8]}")
         out = {}
-        for tid, done in c.wait(list(queued), sleep=sleep).items():
+        for tid, done in c.wait(list(queued), timeout=limit + 120, sleep=sleep).items():
             t, ran = queued[tid], _agent_of(done)
             log.append({"key": t["key"], "role": t["role"], "task_id": tid, "status": done["status"], "agent": ran})
             say(f"{t['key']} [{t['role']}] {done['status']} on {ran or '?'}")

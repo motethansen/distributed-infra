@@ -101,8 +101,9 @@ def cmd_plan(a) -> None:
 def cmd_dispatch(a) -> None:
     plan = json.loads(Path(a.plan).read_text())
     tasks = sf.parse_plan(json.dumps({"tasks": plan["tasks"]}), set(role_hints()))      # re-validate the file as edited
-    log = sf.dispatch(client(), plan["project"], plan["sprint"], plan["story"], tasks, go=a.go,
-                      approved=a.approved, cwd=a.cwd)
+    projects = yaml.safe_load((ROOT / "config" / "scrum_projects.yaml").read_text())["projects"]
+    log = sf.dispatch(client(), plan["project"], plan["sprint"], sf.story_for_plan(plan), tasks, go=a.go,
+                      approved=a.approved, cwd=a.cwd, project_cfg=projects.get(plan.get("repo_project") or plan["project"]))
     if a.go:
         out = Path(a.plan).with_suffix(".run.json")
         out.write_text(json.dumps(log, indent=2))

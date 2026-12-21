@@ -3,6 +3,9 @@
 # Workers keep clones in different places (~/Projects/<dir>, ~/Projects/github/<org>/<dir>), so the
 # task prompt tells the agent to find an existing clone before cloning.
 
+# A story task may run 3600 s. A project with a slower suite can set `task_timeout: <seconds>` in its entry
+# (STORY_TIMEOUT_SECS in the environment overrides both).
+
 # A sprint is 1-2 days of AGENT work. Human steps do not count. Calibrate from velocity after two real sprints.
 sprint_capacity_points: 15
 

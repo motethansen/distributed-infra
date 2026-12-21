@@ -4,6 +4,34 @@ from __future__ import annotations
 from shared.models import Task
 
 
+# Roles whose tasks run long commands in a checkout. An agent that does not know it has a deadline reruns
+# whole suites and sleeps on them, is killed, and everything it had not pushed is lost.
+TIMED_ROLES = ("dev_backend", "dev_frontend", "tester", "reviewer", "integrator")
+DEFAULT_LIMIT_SECS = 1800   # what the agents themselves use when the task sets no timeout
+
+
+def time_budget(role, timeout) -> str:
+    """The paragraph added to a timed role's prompt; empty for any other task."""
+    if role not in TIMED_ROLES:
+        return ""
+    try:
+        minutes = int(timeout or DEFAULT_LIMIT_SECS) // 60
+    except (TypeError, ValueError):
+        minutes = DEFAULT_LIMIT_SECS // 60
+    if minutes < 1:
+        return ""
+    return (f"TIME LIMIT: this run is killed after {minutes} minutes, and work that is not committed and pushed "
+            "is lost. If you can run commands:\n"
+            "- Run `date` first, so you can tell how much time is left.\n"
+            "- If the task has you change files, commit and push to the task's own branch before any long "
+            "command. Never push to the default branch for this.\n"
+            "- Run the tests your change touches first. Run a full suite at most once.\n"
+            "- A single shell command is cut off at 10 minutes. Run anything longer in the background with "
+            "`timeout` and a log file.\n"
+            "- Every wait loop has an upper bound.\n"
+            "- With 5 minutes left, stop and report what is done, what was not run and why.\n\n")
+
+
 def _refused(notes: str, requested) -> dict:
     """A task refused before any agent ran still carries the keys every agent_run result has."""
     return {"needs_human": True, "notes": notes, "answered_by": None, "answered_model": None,
@@ -51,6 +79,7 @@ async def handle_agent_run(task: Task) -> dict:
         return _refused("either 'agent' or 'task_kind'/'sensitivity' is required", requested)
 
     from agents.runner import run_agent
+    prompt = time_budget(pl.get("role"), timeout) + prompt
     result = await run_agent(agent=agent, prompt=prompt, model=model, cwd=cwd, timeout=timeout,
                              session_id=session_id, resume=resume,
                              task_kind=task_kind, sensitivity=sensitivity,
