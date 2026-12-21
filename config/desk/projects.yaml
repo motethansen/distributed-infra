@@ -86,7 +86,7 @@ projects:
       - "The live Vantage service runs from `~/Projects/service-monitor` on the mac-mini: never edit or check out branches there. Stories are built in `~/Projects/service-monitor-stories`."
   vizneo:
     title: Company site
-    source_folder: "(no clone on the MacBook; verify the GitLab remote before cloning)"
+    source_folder: "~/Projects/gitlab/Vizneo/vizneowebsite"
     stripe: none
     facts:
       - "Deployed by hand as a Cloudflare Worker."
