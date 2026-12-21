@@ -857,7 +857,7 @@ def test_integrator_is_queued_with_the_integrate_timeout_and_waited_on_longer(mo
     monkeypatch.setattr(sf.FleetClient, "wait", lambda self, ids, timeout=1800, **kw: (waits.append(timeout), orig(self, ids, timeout=timeout, **kw))[1])
     _run(q, [_t("t1", "dev_backend")])
     assert next(p for p in q.payloads() if p["role"] == "integrator")["timeout"] == 321
-    assert 441 in waits and waits.count(1800) >= 1
+    assert 441 in waits and sf.STORY_TIMEOUT_SECS + 120 in waits
 
 
 def test_integrator_timeout_message_says_whether_a_commit_reached_the_branch(monkeypatch):
