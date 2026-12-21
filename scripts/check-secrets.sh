@@ -4,7 +4,7 @@
 #   scripts/check-secrets.sh             scan what would be COMMITTED: the staged (index) content of every tracked file.
 #                                        This is what the pre-commit hook runs; an unstaged edit cannot hide a staged secret.
 #   scripts/check-secrets.sh --worktree  scan the working-tree files git would commit (tracked + new, not ignored), staged or not
-#   scripts/check-secrets.sh --history   scan the history reachable from the checked-out commit (HEAD), like the CI's weekly scan.
+#   scripts/check-secrets.sh --history   scan the history reachable from the checked-out commit (HEAD), like the weekly local CI scan.
 #                                        Other branches and remote refs are NOT scanned (a bare `gitleaks detect` scans every ref).
 #   scripts/check-secrets.sh --range A..B  scan only the commits in A..B, e.g. origin/main..HEAD: what CI checks for a pull request
 #
