@@ -18,14 +18,16 @@ scaffolding once, then run:
 
 ```bash
 cd clients/flutter-terminal
-flutter create .          # generates ios/ android/ etc. (keeps existing lib/ + pubspec)
+flutter create --platforms=ios .   # generates ios/ (keeps existing lib/ + pubspec)
+# Xcode 27 needs iOS 15 or later: the generated project says 13.0
+sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 13.0;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' ios/Runner.xcodeproj/project.pbxproj
 flutter pub get
 flutter run               # on a device/simulator that's on the Tailscale network
 ```
 
 First launch → open **Settings** (gear icon) and set:
-- **Orchestrator URL** — `http://<orchestrator-ip>:8000` (MacBook Tailscale IP), or the
-  MagicDNS name, e.g. `http://<macbook>.<tailnet>.ts.net:8000`
+- **Orchestrator URL** — `http://<orchestrator-ip>:8000` (the Tailscale IP of the machine
+  that runs the orchestrator), or its MagicDNS name, e.g. `http://<machine>.<tailnet>.ts.net:8000`
 - **Secret key** — the fleet `SECRET_KEY` (same value the workers/bridge use)
 - **Target machine** — `mac-mini`
 
