@@ -1016,6 +1016,11 @@ def _find_plan(project: str, sprint: str, story: str):
     sys.exit(f"no plan for {story} under {base}")
 
 
+def _story_limit(project: str, plan: dict) -> int:
+    """The time limit of a task queued for this plan: that of the project whose repo it works in."""
+    return sf.story_timeout((projects_cfg().get("projects") or {}).get(plan.get("repo_project") or project))
+
+
 def cmd_review_story(a) -> None:
     """Print one story's whole review; with --rerun, queue a fresh one against the code as it is now."""
     base, pl = _find_plan(a.project, a.sprint, a.story)
@@ -1030,10 +1035,11 @@ def cmd_review_story(a) -> None:
                     "\n\nCheck every acceptance criterion against that code and run its tests. If you cannot read it or run them, "
                     "the verdict is INCOMPLETE.")
         t = c.queue(sf.tags(a.project, a.sprint, sid, "reviewer", False, getattr(a, "as_agent", None), None, a.machine, bool(a.machine),
-                            prompt=sf.review_prompt(pl["story"], "claude", material, v), timeout=1800, flow_key="review-rerun"),
+                            prompt=sf.review_prompt(pl["story"], "claude", material, v), timeout=(limit := _story_limit(a.project, pl)),
+                            flow_key="review-rerun"),
                     f"re-review {sid}")
         print(f"reviewer queued ({t['id'][:8]}); this takes a few minutes ...")
-        done = c.wait([t["id"]], sleep=time.sleep)[t["id"]]
+        done = c.wait([t["id"]], timeout=limit + 120, sleep=time.sleep)[t["id"]]
         if done["status"] != "done":
             sys.exit(f"the reviewer task ended {done['status']}: {done.get('notes') or ''}")
     ev = sf.story_evidence(c._call("GET", "/tasks", params={"limit": 500}), a.project, a.sprint, sid)
@@ -1079,10 +1085,11 @@ def cmd_validate(a) -> None:
     repo_name = plan.get("repo_project") or a.project
     pre = sf.repo_preamble(repo_name, (cfg["projects"] or {}).get(repo_name), branch)
     c = sc.client()
+    limit = _story_limit(a.project, plan)
     t = c.queue(sf.tags(a.project, sprint, plan["story"]["id"], "tester", a.approved, None, None,
-                        prompt=pre + sf.validate_prompt(plan["story"], a.branch, branch), timeout=1800, flow_key="validate"), f"validate {plan['story']['id']}")
+                        prompt=pre + sf.validate_prompt(plan["story"], a.branch, branch), timeout=limit, flow_key="validate"), f"validate {plan['story']['id']}")
     print(f"tester queued ({t['id'][:8]}); this takes a few minutes ...")
-    done = c.wait([t["id"]])[t["id"]]
+    done = c.wait([t["id"]], timeout=limit + 120)[t["id"]]
     if done["status"] != "done":
         sys.exit(f"the tester task ended {done['status']}: {done.get('notes') or ''}")
     v = sf.parse_validation(sf.answer(done), len(plan["story"].get("acceptance", [])) or None)

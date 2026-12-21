@@ -501,8 +501,11 @@ def test_validate_queues_the_tester_prints_the_verdict_and_says_when_it_is_not_a
     import argparse
     import json
     base = _plans(tmp_path, monkeypatch)
-    monkeypatch.setattr(da, "projects_cfg", lambda: {"machines": {}, "projects": {"demo": {"repo": "git@github.com:o/demo.git", "dir": "demo"}}})
+    monkeypatch.delenv("STORY_TIMEOUT_SECS", raising=False)
+    monkeypatch.setattr(da, "projects_cfg", lambda: {"machines": {}, "projects": {"demo": {"repo": "git@github.com:o/demo.git", "dir": "demo",
+                                                                                           "task_timeout": 5400}}})
     queued = []
+    waited = []
     verdict = ('{"validation":{"suite":"9 passed, 0 failed","criteria":[{"n":1,"status":"pass","evidence":"t1"},'
                '{"n":2,"status":"unverified","evidence":"needs a live system"}]}}')
 
@@ -512,9 +515,11 @@ def test_validate_queues_the_tester_prints_the_verdict_and_says_when_it_is_not_a
             return {"id": "tt1"}
 
         def wait(self, ids, **k):
+            waited.append(k.get("timeout"))
             return {"tt1": {"status": "done", "agent": "agy", "result": {"response": verdict}}}
     monkeypatch.setattr(sc, "client", lambda: C())
     da.cmd_validate(argparse.Namespace(project="demo", sprint="1", story="DM-002", approved=False, branch="main"))
+    assert queued[0]["timeout"] == 5400 and waited == [5520]        # the project's limit, and the client outlasts it
     out = capsys.readouterr().out
     assert "1 pass, 0 fail, 1 unverified" in out and "needs a live system" in out and "close will refuse" in out
     q = queued[0]
@@ -907,3 +912,40 @@ def test_validate_without_repo_project_still_uses_the_story_projects_repo(tmp_pa
     monkeypatch.setattr(sc, "client", lambda: C())
     da.cmd_validate(argparse.Namespace(project="demo", sprint="S-roles", story="DM-002", approved=False, branch=None))
     assert "demo-stories" in queued[0]["prompt"]
+
+
+def test_a_review_rerun_gets_the_projects_time_limit(tmp_path, monkeypatch):
+    import argparse
+    _plans(tmp_path, monkeypatch)
+    monkeypatch.delenv("STORY_TIMEOUT_SECS", raising=False)
+    monkeypatch.setattr(da, "projects_cfg", lambda: {"machines": {}, "projects": {"demo": {"task_timeout": 5400}}})
+    queued, waited = [], []
+
+    class C:
+        def queue(self, payload, notes):
+            queued.append(payload)
+            return {"id": "rr1"}
+
+        def wait(self, ids, **k):
+            waited.append(k.get("timeout"))
+            return {"rr1": {"status": "needs_human", "notes": "stop here"}}
+    monkeypatch.setattr(sc, "client", lambda: C())
+    with pytest.raises(SystemExit, match="stop here"):
+        da.cmd_review_story(argparse.Namespace(project="demo", sprint="S-roles", story="DM-002", rerun=True,
+                                               where="/tmp/wt", machine=None, as_agent=None))
+    assert queued[0]["timeout"] == 5400 and waited == [5520]
+
+
+def test_scrum_cli_dispatch_passes_the_project_config(tmp_path, monkeypatch):
+    import argparse
+    import json
+    import scripts.scrum_cli as cli
+    plan = tmp_path / "S-1.plan.json"
+    plan.write_text(json.dumps({"project": "distributed-infra", "sprint": "S1", "story": {"id": "S-1"},
+                                "tasks": [{"key": "t1", "role": "dev_backend", "depends_on": [], "prompt": "do it"}]}))
+    seen = {}
+    monkeypatch.setattr(cli.sf, "parse_plan", lambda *a, **k: [])
+    monkeypatch.setattr(cli.sf, "dispatch", lambda *a, **k: seen.update(k) or [])
+    monkeypatch.setattr(cli, "client", lambda: None)
+    cli.cmd_dispatch(argparse.Namespace(plan=str(plan), go=False, approved=False, cwd=None))
+    assert seen["project_cfg"]["dir"] == "distributed-infra-stories"
