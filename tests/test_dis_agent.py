@@ -941,11 +941,12 @@ def test_scrum_cli_dispatch_passes_the_project_config(tmp_path, monkeypatch):
     import json
     import scripts.scrum_cli as cli
     plan = tmp_path / "S-1.plan.json"
-    plan.write_text(json.dumps({"project": "distributed-infra", "sprint": "S1", "story": {"id": "S-1"},
+    plan.write_text(json.dumps({"project": "distributed-infra", "sprint": "S1", "story": {"id": "S-1"}, "branch": "dis/S-1",
                                 "tasks": [{"key": "t1", "role": "dev_backend", "depends_on": [], "prompt": "do it"}]}))
     seen = {}
     monkeypatch.setattr(cli.sf, "parse_plan", lambda *a, **k: [])
-    monkeypatch.setattr(cli.sf, "dispatch", lambda *a, **k: seen.update(k) or [])
+    monkeypatch.setattr(cli.sf, "dispatch", lambda *a, **k: seen.update(k, story=a[3]) or [])
     monkeypatch.setattr(cli, "client", lambda: None)
     cli.cmd_dispatch(argparse.Namespace(plan=str(plan), go=False, approved=False, cwd=None))
     assert seen["project_cfg"]["dir"] == "distributed-infra-stories"
+    assert cli.sf.story_branch("distributed-infra", "S1", seen["story"]) == "dis/S-1"     # the plan's own branch
