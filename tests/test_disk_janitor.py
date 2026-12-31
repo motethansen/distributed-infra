@@ -273,18 +273,22 @@ def test_docker_dry_run_prunes_nothing():
     assert len(calls) == 1 and all(r.get("dry") for r in removed)
 
 
+import datetime as _dt
+
 NOW_TAG = "2026-12-31T00:00:00Z"
 IMG_OLD, IMG_OLD_USED, IMG_YOUNG, IMG_NEVER, IMG_MULTI = (f"sha256:{c * 64}" for c in "abcde")
 
 
-def _docker_fake(calls, used=(IMG_OLD_USED,), fail=None):
+def _docker_fake(calls, used=(IMG_OLD_USED,), fail=None, images=None, rc_inspect=0, rm_rc=0, container_form=None):
     """A docker CLI with five images: old and unused, old but used by a stopped container, young, never tagged here
-    (pulled on an engine that records no tag time), and old with two tags."""
-    tags = {IMG_OLD: ["n-swarm:ci-1"], IMG_OLD_USED: ["app:old"], IMG_YOUNG: ["n-swarm:ci-2"],
-            IMG_NEVER: ["postgres:17"], IMG_MULTI: ["x:1", "x:2"]}
-    when = {IMG_OLD: "2026-11-01 07:49:02.5 +0000 UTC", IMG_OLD_USED: "2026-11-01T07:49:02.5Z",
-            IMG_YOUNG: "2026-12-30T07:49:02.5Z", IMG_NEVER: "0001-01-01 00:00:00 +0000 UTC",
-            IMG_MULTI: "2026-11-02T07:49:02.5Z"}
+    (pulled on an engine that records no tag time), and old with two tags. `images` replaces them:
+    {id: (tags, last-tag text)}."""
+    default = {IMG_OLD: (["n-swarm:ci-1"], "2026-11-01 07:49:02.5 +0000 UTC"),
+               IMG_OLD_USED: (["app:old"], "2026-11-01T07:49:02.5Z"),
+               IMG_YOUNG: (["n-swarm:ci-2"], "2026-12-30T07:49:02.5Z"),
+               IMG_NEVER: (["postgres:17"], "0001-01-01 00:00:00 +0000 UTC"),
+               IMG_MULTI: (["x:1", "x:2"], "2026-11-02T07:49:02.5Z")}
+    imgs = images or default
 
     def runner(cmd, timeout):
         calls.append(cmd)
@@ -293,16 +297,16 @@ def _docker_fake(calls, used=(IMG_OLD_USED,), fail=None):
         if cmd[1] == "version":
             return 0, "29.8"
         if cmd[1:3] == ["image", "ls"]:
-            return 0, "\n".join(f"{i} {r}" for i, rs in tags.items() for r in rs)
+            return 0, "\n".join(f"{i} {r}" for i, (rs, _) in imgs.items() for r in (rs or ["<none>:<none>"]))
         if cmd[1:3] == ["image", "inspect"]:
-            return 0, "\n".join(f"{i}|{when[i]}|1000" for i in cmd[4:] if i in when)
+            return rc_inspect, "\n".join(f"{i}|{imgs[i][1]}|1000" for i in cmd[4:] if i in imgs)
         if cmd[1] == "ps":
             return 0, "c1\nc2"
         if cmd[1] == "inspect":
-            return 0, "\n".join(list(used) + [IMG_YOUNG])
+            return 1, "\n".join((container_form or (lambda x: x))(u) for u in used)
         if cmd[1:3] == ["image", "rm"]:
-            return 0, "\n".join(f"Untagged: {r}" for r in cmd[3:]) + "\n" + "\n".join(
-                f"Deleted: {i}" for i, rs in tags.items() if rs[0] in cmd[3:] and i not in used)
+            gone = [i for i, (rs, _) in imgs.items() if (rs[:1] or [i])[0] in cmd[3:] and i not in used]
+            return rm_rc, "\n".join(f"Untagged: {r}" for r in cmd[3:]) + "\n" + "\n".join(f"Deleted: {i}" for i in gone)
         raise AssertionError(cmd)
     return runner
 
@@ -319,15 +323,25 @@ def test_only_old_unused_images_tagged_here_are_removed():
     removed, errors = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls), docker="docker")
     assert errors == [] and removed[0]["rule"] == "docker-unused-images-14d"
     assert _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]      # not the used, young or never-tagged one
-    assert removed[0]["bytes"] == 2000 and "2 of 2" in removed[0]["path"]
+    assert "2 of 2" in removed[0]["path"] and removed[0]["bytes"] == 0   # sizes overlap: never presented as freed
     assert not any(c[1:3] == ["image", "prune"] or "-f" in c or "--force" in c for c in calls)
 
 
-def test_unused_images_use_three_days_under_pressure():
+def _aged(days_old):
+    return (_dt.datetime.fromtimestamp(T_NOW - days_old * 86400 - 60, tz=_dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_the_age_limit_is_fourteen_days_and_three_under_pressure():
+    imgs = {IMG_OLD: (["a:13"], _aged(13)), IMG_YOUNG: (["a:15"], _aged(15)), IMG_NEVER: (["a:10"], _aged(10)),
+            IMG_MULTI: (["a:2"], _aged(2))}
     calls = []
-    removed, _ = dj.docker_unused_images(False, pressure=True, now=T_NOW, runner=_docker_fake(calls), docker="docker")
+    dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(), images=imgs), docker="docker")
+    assert _rm_refs(calls) == [["a:15"]]
+    calls = []
+    removed, _ = dj.docker_unused_images(False, pressure=True, now=T_NOW, runner=_docker_fake(calls, used=(), images=imgs),
+                                         docker="docker")
     assert removed[0]["rule"] == "docker-unused-images-3d"
-    assert _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]      # the young one is under a day old: still kept
+    assert sorted(_rm_refs(calls)[0]) == ["a:10", "a:13", "a:15"]       # a:2 is under three days old
 
 
 def test_unused_images_dry_run_removes_nothing():
@@ -336,7 +350,7 @@ def test_unused_images_dry_run_removes_nothing():
     assert removed[0].get("dry") and _rm_refs(calls) == []
 
 
-def test_unused_images_engine_down_or_no_docker_does_nothing():
+def test_unused_images_engine_down_or_nothing_old_does_nothing():
     assert dj.docker_unused_images(False, runner=lambda c, t: (124, ""), docker="docker") == ([], [])
     calls = []
     assert dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(IMG_OLD, IMG_OLD_USED, IMG_MULTI)),
@@ -345,15 +359,58 @@ def test_unused_images_engine_down_or_no_docker_does_nothing():
 
 
 def test_unused_images_listing_failure_is_reported_not_raised():
-    for fail in (["image", "ls"], ["image", "inspect"], ["inspect", "--format"]):
+    for fail in (["image", "ls"], ["image", "inspect"], ["ps", "-a"]):
         calls = []
         removed, errors = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, fail=fail), docker="docker")
         assert removed == [] and errors and _rm_refs(calls) == []
 
 
+def test_a_container_or_image_that_vanishes_mid_scan_does_not_stop_the_rule():
+    calls = []                                      # `inspect` exits 1 when one id is gone but still prints the others
+    removed, errors = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, rc_inspect=1), docker="docker")
+    assert errors == [] and _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]
+
+
+def test_ids_with_and_without_the_sha256_prefix_match():
+    calls = []
+    strip = lambda x: x.split(":")[1]
+    dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, container_form=strip), docker="docker")
+    assert _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]      # IMG_OLD_USED stays: its bare id matched
+
+
+def test_container_ids_that_match_no_image_stop_the_rule():
+    calls = []
+    removed, errors = dj.docker_unused_images(False, now=T_NOW, docker="docker",
+                                              runner=_docker_fake(calls, container_form=lambda x: "sha1:" + "f" * 64))
+    assert removed == [] and "match no listed image" in errors[0] and _rm_refs(calls) == []
+
+
+def test_untagged_images_are_removed_by_id_and_a_timed_out_removal_is_reported():
+    imgs = {IMG_OLD: ([], _aged(30)), IMG_YOUNG: (["p:1"], _aged(30)), IMG_MULTI: (["repo:<none>"], _aged(30))}
+    calls = []
+    removed, _ = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(), images=imgs), docker="docker")
+    refs = [r for c in _rm_refs(calls) for r in c]
+    assert sorted(refs) == sorted([IMG_OLD, "p:1", IMG_MULTI])          # a digest-only row is removed by id too
+    calls = []
+    removed, errors = dj.docker_unused_images(False, now=T_NOW, docker="docker",
+                                              runner=_docker_fake(calls, used=(), images=imgs, rm_rc=124))
+    assert errors and "timed out" in errors[0]
+
+
+def test_many_images_are_removed_in_batches():
+    imgs = {f"sha256:{n:064x}": ([f"n-swarm:ci-{n}"], _aged(30)) for n in range(120)}
+    calls = []
+    dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(), images=imgs), docker="docker")
+    assert [len(c) for c in _rm_refs(calls)] == [20] * 6
+    inspects = [c for c in calls if c[1:3] == ["image", "inspect"]]
+    assert [len(c) - 5 for c in inspects] == [50, 50, 20]
+
+
 def test_tag_time_formats():
     assert dj.parse_tag_time("2026-12-30T07:03:03.916344748Z") is not None
     assert dj.parse_tag_time("2026-12-29 21:51:34.482201471 +0800 +08") == dj.parse_tag_time("2026-12-29T13:51:34.482201Z")
+    assert dj.parse_tag_time("2026-11-01T07:49:02.5Z") == dj.parse_tag_time("2026-11-01T07:49:02.500Z")   # 3.9 needs 3 or 6 digits
+    assert dj.parse_tag_time("2026-11-01 07:49:02.12 +0000 UTC") is not None
     assert dj.parse_tag_time("0001-01-01 00:00:00 +0000 UTC") is None
     assert dj.parse_tag_time("0001-01-01T00:00:00Z") is None and dj.parse_tag_time("junk") is None
 

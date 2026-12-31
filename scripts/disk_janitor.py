@@ -501,6 +501,10 @@ UNUSED_IMAGE_DAYS = 14
 UNUSED_IMAGE_DAYS_PRESSURE = 3
 
 
+def _norm_id(image_id: str) -> str:
+    return image_id.strip().split(":")[-1]
+
+
 def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float] = None, runner: Callable = run,
                          docker: Optional[str] = None) -> tuple[list, list]:
     """Images that no container, running or stopped, uses and that were last tagged on this machine (built, tagged or
@@ -508,7 +512,10 @@ def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float]
     and those are what fill the disk. The age is Docker's last-tag time, not the creation date: a base image the
     publisher built a year ago but a job pulled a minute ago is young. Some engines record no tag time for a pulled
     image; those images are left alone. Removal is `docker image rm` without force, so Docker itself refuses an
-    image that is still in use."""
+    image that is still in use. The age is the last tag, not the last use: an image built once and only ever run with
+    `--rm` goes after 14 days and is rebuilt on demand, and an old image that a build in flight names in its FROM and
+    that no container holds yet is not protected. The bytes figure is left at 0: image sizes overlap (CI builds
+    share a base), so a sum would overstate what the disk gets back; the path text carries the estimate."""
     docker = docker or find_docker()
     if not docker:
         return [], []
@@ -521,45 +528,57 @@ def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float]
     rc, out = runner([docker, "image", "ls", "-a", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}"], 120)
     if rc != 0:
         return [], [f"{rule}: could not list images (rc={rc})"]
-    refs: dict[str, list[str]] = {}
+    ids: dict[str, str] = {}                            # normalised id -> id as `image ls` prints it
+    refs: dict[str, list[str]] = {}                     # normalised id -> real tags
     for line in out.splitlines():
         parts = line.split(None, 1)
-        if len(parts) == 2:
-            refs.setdefault(parts[0], []).append(parts[1] if not parts[1].startswith("<none>") else parts[0])
-    info: dict[str, tuple[float, int]] = {}
-    for chunk in _chunks(list(refs), 50):
+        if len(parts) != 2:
+            continue
+        key = _norm_id(parts[0])
+        ids[key] = parts[0]
+        refs.setdefault(key, [])
+        if not parts[1].startswith("<none>") and not parts[1].endswith(":<none>"):
+            refs[key].append(parts[1])
+    info: dict[str, tuple[float, int]] = {}             # normalised id -> (last tagged, size)
+    for chunk in _chunks(list(ids.values()), 50):
         rc, out = runner([docker, "image", "inspect", "--format", "{{.Id}}|{{.Metadata.LastTagTime}}|{{.Size}}",
                           *chunk], 120)
-        if rc != 0:
+        if rc not in (0, 1) or not out:                 # rc 1 with output: an image vanished while we looked
             return [], [f"{rule}: could not inspect images (rc={rc})"]
         for line in out.splitlines():
             f = line.strip().split("|")
             tagged = parse_tag_time(f[1]) if len(f) == 3 else None
-            if tagged is not None and f[2].isdigit():
-                info[f[0]] = (tagged, int(f[2]))
+            if tagged is not None and f[2].isdigit() and _norm_id(f[0]) in ids:
+                info[_norm_id(f[0])] = (tagged, int(f[2]))
     rc, out = runner([docker, "ps", "-a", "-q", "--no-trunc"], 60)
     if rc != 0:
         return [], [f"{rule}: could not list containers (rc={rc})"]
+    containers = out.split()
     used: set[str] = set()
-    for chunk in _chunks(out.split(), 50):
+    for chunk in _chunks(containers, 50):
         rc, o = runner([docker, "inspect", "--format", "{{.Image}}", *chunk], 120)
-        if rc != 0:
+        if rc not in (0, 1):                            # rc 1: a container exited and went away meanwhile
             return [], [f"{rule}: could not inspect containers (rc={rc})"]
-        used.update(o.split())
+        used.update(_norm_id(x) for x in o.split())
+    if containers and used and not (used & set(ids)):
+        # container image ids and image ids use different forms here: do not guess which images are in use
+        return [], [f"{rule}: container image ids match no listed image; skipped"]
     old = [i for i, (tagged, _) in info.items() if now - tagged > days * DAY and i not in used]
     if not old:
         return [], []
     size = sum(info[i][1] for i in old)
     if dry:
-        return [{"rule": rule, "path": f"{len(old)} unused images (up to {fmt(size)})", "bytes": 0, "dry": True}], []
-    gone, freed, errors = 0, 0, []
+        return [{"rule": rule, "path": f"{len(old)} unused images (image sizes add up to {fmt(size)})",
+                 "bytes": 0, "dry": True}], []
+    gone, errors = 0, []
     for chunk in _chunks(old, 20):
-        rc, out = runner([docker, "image", "rm", *[r for i in chunk for r in refs[i]]], 600)
-        for i in chunk:
-            if i in out:                                # "Deleted: <id>" appears when the last tag went
-                gone += 1
-                freed += info[i][1]
-    return [{"rule": rule, "path": f"{gone} of {len(old)} unused images", "bytes": freed}], errors
+        names = [r for i in chunk for r in (refs[i] or [ids[i]])]
+        rc, out = runner([docker, "image", "rm", *names], 600)
+        if rc == 124:
+            errors.append(f"{rule}: docker image rm timed out")
+        gone += sum(1 for i in chunk if ids[i] in out)  # "Deleted: <id>" appears when the last tag went
+    return [{"rule": rule, "path": f"{gone} of {len(old)} unused images removed (image sizes add up to {fmt(size)})",
+             "bytes": 0}], errors
 
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -574,7 +593,8 @@ def _chunks(seq: list, n: int) -> Iterable[list]:
 
 def parse_docker_time(text: str) -> Optional[float]:
     """Docker's CreatedAt (RFC 3339, 'Z' or an offset, sometimes nanoseconds) as epoch seconds; None if unreadable."""
-    t = re.sub(r"(\.\d{6})\d+", r"\1", text.strip()).replace("Z", "+00:00")
+    # Python 3.9's fromisoformat accepts a fraction of exactly 3 or 6 digits: make it 6
+    t = re.sub(r"\.(\d+)", lambda m: "." + m.group(1).ljust(6, "0")[:6], text.strip(), count=1).replace("Z", "+00:00")
     try:
         return datetime.fromisoformat(t).timestamp()
     except ValueError:
