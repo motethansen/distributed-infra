@@ -499,6 +499,7 @@ def parse_tag_time(text: str) -> Optional[float]:
 
 UNUSED_IMAGE_DAYS = 14
 UNUSED_IMAGE_DAYS_PRESSURE = 3
+KEEP_IMAGE_WORDS = ("rollback", "previous", "keep", "backup")   # a tag naming one of these is somebody's way back
 
 
 def _norm_id(image_id: str) -> str:
@@ -511,7 +512,8 @@ def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float]
     pulled) more than 14 days ago (3 days while the disk is degraded or critical). CI builds one image per commit,
     and those are what fill the disk. The age is Docker's last-tag time, not the creation date: a base image the
     publisher built a year ago but a job pulled a minute ago is young. Some engines record no tag time for a pulled
-    image; those images are left alone. Removal is `docker image rm` without force, so Docker itself refuses an
+    image; those images are left alone, and so is any image with a tag that names a way back (`rollback`, `previous`,
+    `keep`, `backup`). Removal is `docker image rm` without force, so Docker itself refuses an
     image that is still in use. The age is the last tag, not the last use: an image built once and only ever run with
     `--rm` goes after 14 days and is rebuilt on demand, and an old image that a build in flight names in its FROM and
     that no container holds yet is not protected. The bytes figure is left at 0: image sizes overlap (CI builds
@@ -563,7 +565,8 @@ def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float]
     if containers and used and not (used & set(ids)):
         # container image ids and image ids use different forms here: do not guess which images are in use
         return [], [f"{rule}: container image ids match no listed image; skipped"]
-    old = [i for i, (tagged, _) in info.items() if now - tagged > days * DAY and i not in used]
+    kept = {i for i, rs in refs.items() if any(w in r.lower() for r in rs for w in KEEP_IMAGE_WORDS)}
+    old = [i for i, (tagged, _) in info.items() if now - tagged > days * DAY and i not in used and i not in kept]
     if not old:
         return [], []
     size = sum(info[i][1] for i in old)

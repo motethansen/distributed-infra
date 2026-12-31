@@ -344,6 +344,14 @@ def test_the_age_limit_is_fourteen_days_and_three_under_pressure():
     assert sorted(_rm_refs(calls)[0]) == ["a:10", "a:13", "a:15"]       # a:2 is under three days old
 
 
+def test_an_image_tagged_as_a_way_back_is_never_removed():
+    imgs = {IMG_OLD: (["simtrader-api:3e6333f-rollback"], _aged(40)), IMG_YOUNG: (["app:Previous", "app:1"], _aged(40)),
+            IMG_MULTI: (["n-swarm:ci-9"], _aged(40))}
+    calls = []
+    dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(), images=imgs), docker="docker")
+    assert _rm_refs(calls) == [["n-swarm:ci-9"]]
+
+
 def test_unused_images_dry_run_removes_nothing():
     calls = []
     removed, _ = dj.docker_unused_images(True, now=T_NOW, runner=_docker_fake(calls), docker="docker")
