@@ -273,54 +273,89 @@ def test_docker_dry_run_prunes_nothing():
     assert len(calls) == 1 and all(r.get("dry") for r in removed)
 
 
-def _image_runner(calls, out="Total reclaimed space: 2.5GB"):
+NOW_TAG = "2026-12-31T00:00:00Z"
+IMG_OLD, IMG_OLD_USED, IMG_YOUNG, IMG_NEVER, IMG_MULTI = (f"sha256:{c * 64}" for c in "abcde")
+
+
+def _docker_fake(calls, used=(IMG_OLD_USED,), fail=None):
+    """A docker CLI with five images: old and unused, old but used by a stopped container, young, never tagged here
+    (pulled on an engine that records no tag time), and old with two tags."""
+    tags = {IMG_OLD: ["n-swarm:ci-1"], IMG_OLD_USED: ["app:old"], IMG_YOUNG: ["n-swarm:ci-2"],
+            IMG_NEVER: ["postgres:17"], IMG_MULTI: ["x:1", "x:2"]}
+    when = {IMG_OLD: "2026-11-01 07:49:02.5 +0000 UTC", IMG_OLD_USED: "2026-11-01T07:49:02.5Z",
+            IMG_YOUNG: "2026-12-30T07:49:02.5Z", IMG_NEVER: "0001-01-01 00:00:00 +0000 UTC",
+            IMG_MULTI: "2026-11-02T07:49:02.5Z"}
+
     def runner(cmd, timeout):
         calls.append(cmd)
-        return (0, "29.8") if cmd[1] == "version" else (0, out)
+        if fail and cmd[1:3] == fail:
+            return 1, ""
+        if cmd[1] == "version":
+            return 0, "29.8"
+        if cmd[1:3] == ["image", "ls"]:
+            return 0, "\n".join(f"{i} {r}" for i, rs in tags.items() for r in rs)
+        if cmd[1:3] == ["image", "inspect"]:
+            return 0, "\n".join(f"{i}|{when[i]}|1000" for i in cmd[4:] if i in when)
+        if cmd[1] == "ps":
+            return 0, "c1\nc2"
+        if cmd[1] == "inspect":
+            return 0, "\n".join(list(used) + [IMG_YOUNG])
+        if cmd[1:3] == ["image", "rm"]:
+            return 0, "\n".join(f"Untagged: {r}" for r in cmd[3:]) + "\n" + "\n".join(
+                f"Deleted: {i}" for i, rs in tags.items() if rs[0] in cmd[3:] and i not in used)
+        raise AssertionError(cmd)
     return runner
 
 
-def test_unused_images_older_than_two_weeks_go_and_nothing_else():
-    calls = []
-    removed, errors = dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=[])
-    assert errors == [] and removed[0]["bytes"] == 2_500_000_000
-    assert removed[0]["rule"] == "docker-unused-images-14d"
-    pruned = [c for c in calls if c[1] != "version"]
-    assert pruned == [["docker", "image", "prune", "-a", "-f", "--filter", "until=336h"]]
+T_NOW = dj.parse_tag_time(NOW_TAG)
 
 
-def test_unused_images_use_three_days_while_the_disk_is_under_pressure():
+def _rm_refs(calls):
+    return [c[3:] for c in calls if c[1:3] == ["image", "rm"]]
+
+
+def test_only_old_unused_images_tagged_here_are_removed():
     calls = []
-    removed, _ = dj.docker_unused_images(False, pressure=True, runner=_image_runner(calls), docker="docker", ps_lines=[])
+    removed, errors = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls), docker="docker")
+    assert errors == [] and removed[0]["rule"] == "docker-unused-images-14d"
+    assert _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]      # not the used, young or never-tagged one
+    assert removed[0]["bytes"] == 2000 and "2 of 2" in removed[0]["path"]
+    assert not any(c[1:3] == ["image", "prune"] or "-f" in c or "--force" in c for c in calls)
+
+
+def test_unused_images_use_three_days_under_pressure():
+    calls = []
+    removed, _ = dj.docker_unused_images(False, pressure=True, now=T_NOW, runner=_docker_fake(calls), docker="docker")
     assert removed[0]["rule"] == "docker-unused-images-3d"
-    assert ["docker", "image", "prune", "-a", "-f", "--filter", "until=72h"] in calls
+    assert _rm_refs(calls) == [["n-swarm:ci-1", "x:1", "x:2"]]      # the young one is under a day old: still kept
 
 
-def test_unused_images_dry_run_and_engine_down_remove_nothing():
+def test_unused_images_dry_run_removes_nothing():
     calls = []
-    removed, _ = dj.docker_unused_images(True, runner=_image_runner(calls), docker="docker")
-    assert all(r.get("dry") for r in removed) and len(calls) == 1
+    removed, _ = dj.docker_unused_images(True, now=T_NOW, runner=_docker_fake(calls), docker="docker")
+    assert removed[0].get("dry") and _rm_refs(calls) == []
+
+
+def test_unused_images_engine_down_or_no_docker_does_nothing():
     assert dj.docker_unused_images(False, runner=lambda c, t: (124, ""), docker="docker") == ([], [])
-
-
-def test_unused_images_wait_while_a_docker_command_build_or_ci_job_runs():
-    for busy in (["docker build -t app:ci-1 ."], ["/usr/bin/docker compose up -d"],
-                 ["/bin/bash /home/u/.wd-ci/bin/local-ci.sh backend-tests abc --report"],
-                 ["python3 -m pytest tests"]):
-        calls = []
-        assert dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=busy) == ([], [])
-        assert [c for c in calls if c[1] != "version"] == []
     calls = []
-    quiet = ["/usr/sbin/sshd -D", "python3 scripts/disk_janitor.py run"]
-    removed, _ = dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=quiet)
-    assert removed and any(c[1] == "image" for c in calls)
+    assert dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, used=(IMG_OLD, IMG_OLD_USED, IMG_MULTI)),
+                                   docker="docker") == ([], [])
+    assert _rm_refs(calls) == []
 
 
-def test_unused_images_failure_is_reported_not_raised():
-    def runner(cmd, timeout):
-        return (0, "29.8") if cmd[1] == "version" else (1, "")
-    removed, errors = dj.docker_unused_images(False, runner=runner, docker="docker", ps_lines=[])
-    assert removed == [] and "failed" in errors[0]
+def test_unused_images_listing_failure_is_reported_not_raised():
+    for fail in (["image", "ls"], ["image", "inspect"], ["inspect", "--format"]):
+        calls = []
+        removed, errors = dj.docker_unused_images(False, now=T_NOW, runner=_docker_fake(calls, fail=fail), docker="docker")
+        assert removed == [] and errors and _rm_refs(calls) == []
+
+
+def test_tag_time_formats():
+    assert dj.parse_tag_time("2026-12-30T07:03:03.916344748Z") is not None
+    assert dj.parse_tag_time("2026-12-29 21:51:34.482201471 +0800 +08") == dj.parse_tag_time("2026-12-29T13:51:34.482201Z")
+    assert dj.parse_tag_time("0001-01-01 00:00:00 +0000 UTC") is None
+    assert dj.parse_tag_time("0001-01-01T00:00:00Z") is None and dj.parse_tag_time("junk") is None
 
 
 def test_size_helpers():
