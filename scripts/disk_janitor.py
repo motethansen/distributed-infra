@@ -222,27 +222,6 @@ def tests_running(ps_lines: Optional[list[str]] = None) -> bool:
     return False
 
 
-DOCKER_CLIENTS = {"docker", "docker-compose", "buildctl"}
-CI_JOB_NAMES = {"local-ci.sh", "ci-watch.sh", "ci.sh"}
-
-
-def docker_busy(ps_lines: Optional[list[str]] = None) -> bool:
-    """Is a docker command, a build or a CI job running for this user? An image a job has just pulled, tagged
-    or built still carries its old creation date and has no container yet, so the unused-image rule waits."""
-    if ps_lines is None:
-        rc, out = run(["ps", "-U", str(os.getuid()), "-o", "args="], 15)
-        ps_lines = out.splitlines() if rc == 0 else []
-    me = str(os.getpid())
-    for line in ps_lines:
-        toks = line.split()
-        if not toks or me in toks[:1]:
-            continue
-        names = {os.path.basename(t) for t in toks[:4]}
-        if os.path.basename(toks[0]) in DOCKER_CLIENTS or names & CI_JOB_NAMES:
-            return True
-    return tests_running(ps_lines)
-
-
 # --------------------------------------------------------------------------- monitor
 
 @dataclass
@@ -479,7 +458,7 @@ def find_docker() -> Optional[str]:
 
 def docker_clean(dry: bool, runner: Callable = run, docker: Optional[str] = None) -> tuple[list, list]:
     """Dangling images (untagged leftovers) and build cache unused for a week. Never touches a tagged
-    image, a container or a volume (old unused tagged images are docker_unused_images). Skips quietly if the engine does not answer."""
+    image, a container or a volume (old unused images are docker_unused_images). Skips quietly if the engine does not answer."""
     docker = docker or find_docker()
     if not docker:
         return [], []
@@ -502,36 +481,107 @@ def docker_clean(dry: bool, runner: Callable = run, docker: Optional[str] = None
     return removed, errors
 
 
+def parse_tag_time(text: str) -> Optional[float]:
+    """Docker's last-tag time as epoch seconds. Engines print it as RFC 3339 or as Go's
+    '2026-12-21 07:49:02.5 +0000 UTC'. None when unreadable or when the image was never tagged here (year 1)."""
+    text = text.strip()
+    if text.startswith("0001-01-01"):
+        return None
+    ts = parse_docker_time(text)
+    if ts is not None:
+        return ts
+    m = re.match(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(\.\d+)? ([+-])(\d\d)(\d\d)", text)
+    if not m:
+        return None
+    frac = (m.group(3) or "")[:7]
+    return parse_docker_time(f"{m.group(1)}T{m.group(2)}{frac}{m.group(4)}{m.group(5)}:{m.group(6)}")
+
+
 UNUSED_IMAGE_DAYS = 14
 UNUSED_IMAGE_DAYS_PRESSURE = 3
+KEEP_IMAGE_WORDS = ("rollback", "previous", "keep", "backup")   # a tag naming one of these is somebody's way back
 
 
-def docker_unused_images(dry: bool, pressure: bool = False, runner: Callable = run,
-                         docker: Optional[str] = None, ps_lines: Optional[list] = None) -> tuple[list, list]:
-    """Tagged images that no container (running or stopped) uses and that were built or published more than
-    14 days ago (3 days while the disk is degraded or critical). Docker's own `image prune -a` does the check, so
-    an image a container refers to is never removed. The age is the image's creation date, which Docker keeps;
-    its pull date is not recorded for pulled images. CI builds (one image per commit) are what fill the disk.
-    A pulled base image that is removed is downloaded again the next time something starts a container from it.
-    Waits while a docker command, a build, a test run or a CI job is active (see docker_busy)."""
+def _norm_id(image_id: str) -> str:
+    return image_id.strip().split(":")[-1]
+
+
+def docker_unused_images(dry: bool, pressure: bool = False, now: Optional[float] = None, runner: Callable = run,
+                         docker: Optional[str] = None) -> tuple[list, list]:
+    """Images that no container, running or stopped, uses and that were last tagged on this machine (built, tagged or
+    pulled) more than 14 days ago (3 days while the disk is degraded or critical). CI builds one image per commit,
+    and those are what fill the disk. The age is Docker's last-tag time, not the creation date: a base image the
+    publisher built a year ago but a job pulled a minute ago is young. Some engines record no tag time for a pulled
+    image; those images are left alone, and so is any image with a tag that names a way back (`rollback`, `previous`,
+    `keep`, `backup`). Removal is `docker image rm` without force, so Docker itself refuses an
+    image that is still in use. The age is the last tag, not the last use: an image built once and only ever run with
+    `--rm` goes after 14 days and is rebuilt on demand, and an old image that a build in flight names in its FROM and
+    that no container holds yet is not protected. The bytes figure is left at 0: image sizes overlap (CI builds
+    share a base), so a sum would overstate what the disk gets back; the path text carries the estimate."""
     docker = docker or find_docker()
     if not docker:
         return [], []
+    now = time.time() if now is None else now
     days = UNUSED_IMAGE_DAYS_PRESSURE if pressure else UNUSED_IMAGE_DAYS
     rule = f"docker-unused-images-{days}d"
-    cmd = [docker, "image", "prune", "-a", "-f", "--filter", f"until={days * 24}h"]
     rc, out = runner([docker, "version", "--format", "{{.Server.Version}}"], 15)
     if rc != 0 or not out:
         return [], []                                   # engine down: docker_clean already says so
-    if dry:
-        return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": 0, "dry": True}], []
-    if docker_busy(ps_lines):
-        return [], []
-    rc, out = runner(cmd, 1800)
+    rc, out = runner([docker, "image", "ls", "-a", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}"], 120)
     if rc != 0:
-        return [], [f"{rule} failed (rc={rc})"]
-    m = re.search(r"Total reclaimed space:\s*(.+)", out)
-    return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": parse_size(m.group(1)) if m else 0}], []
+        return [], [f"{rule}: could not list images (rc={rc})"]
+    ids: dict[str, str] = {}                            # normalised id -> id as `image ls` prints it
+    refs: dict[str, list[str]] = {}                     # normalised id -> real tags
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key = _norm_id(parts[0])
+        ids[key] = parts[0]
+        refs.setdefault(key, [])
+        if not parts[1].startswith("<none>") and not parts[1].endswith(":<none>"):
+            refs[key].append(parts[1])
+    info: dict[str, tuple[float, int]] = {}             # normalised id -> (last tagged, size)
+    for chunk in _chunks(list(ids.values()), 50):
+        rc, out = runner([docker, "image", "inspect", "--format", "{{.Id}}|{{.Metadata.LastTagTime}}|{{.Size}}",
+                          *chunk], 120)
+        if rc not in (0, 1) or not out:                 # rc 1 with output: an image vanished while we looked
+            return [], [f"{rule}: could not inspect images (rc={rc})"]
+        for line in out.splitlines():
+            f = line.strip().split("|")
+            tagged = parse_tag_time(f[1]) if len(f) == 3 else None
+            if tagged is not None and f[2].isdigit() and _norm_id(f[0]) in ids:
+                info[_norm_id(f[0])] = (tagged, int(f[2]))
+    rc, out = runner([docker, "ps", "-a", "-q", "--no-trunc"], 60)
+    if rc != 0:
+        return [], [f"{rule}: could not list containers (rc={rc})"]
+    containers = out.split()
+    used: set[str] = set()
+    for chunk in _chunks(containers, 50):
+        rc, o = runner([docker, "inspect", "--format", "{{.Image}}", *chunk], 120)
+        if rc not in (0, 1):                            # rc 1: a container exited and went away meanwhile
+            return [], [f"{rule}: could not inspect containers (rc={rc})"]
+        used.update(_norm_id(x) for x in o.split())
+    if containers and used and not (used & set(ids)):
+        # container image ids and image ids use different forms here: do not guess which images are in use
+        return [], [f"{rule}: container image ids match no listed image; skipped"]
+    kept = {i for i, rs in refs.items() if any(w in r.lower() for r in rs for w in KEEP_IMAGE_WORDS)}
+    old = [i for i, (tagged, _) in info.items() if now - tagged > days * DAY and i not in used and i not in kept]
+    if not old:
+        return [], []
+    size = sum(info[i][1] for i in old)
+    if dry:
+        return [{"rule": rule, "path": f"{len(old)} unused images (image sizes add up to {fmt(size)})",
+                 "bytes": 0, "dry": True}], []
+    gone, errors = 0, []
+    for chunk in _chunks(old, 20):
+        names = [r for i in chunk for r in (refs[i] or [ids[i]])]
+        rc, out = runner([docker, "image", "rm", *names], 600)
+        if rc == 124:
+            errors.append(f"{rule}: docker image rm timed out")
+        gone += sum(1 for i in chunk if ids[i] in out)  # "Deleted: <id>" appears when the last tag went
+    return [{"rule": rule, "path": f"{gone} of {len(old)} unused images removed (image sizes add up to {fmt(size)})",
+             "bytes": 0}], errors
 
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -546,7 +596,8 @@ def _chunks(seq: list, n: int) -> Iterable[list]:
 
 def parse_docker_time(text: str) -> Optional[float]:
     """Docker's CreatedAt (RFC 3339, 'Z' or an offset, sometimes nanoseconds) as epoch seconds; None if unreadable."""
-    t = re.sub(r"(\.\d{6})\d+", r"\1", text.strip()).replace("Z", "+00:00")
+    # Python 3.9's fromisoformat accepts a fraction of exactly 3 or 6 digits: make it 6
+    t = re.sub(r"\.(\d+)", lambda m: "." + m.group(1).ljust(6, "0")[:6], text.strip(), count=1).replace("Z", "+00:00")
     try:
         return datetime.fromisoformat(t).timestamp()
     except ValueError:
@@ -714,9 +765,11 @@ def clean(dry: bool, now: Optional[float] = None, candidates: Optional[list[Cand
         res.freed += size
     steps: list[Callable[[], tuple[list, list]]] = []
     if with_docker:
+        if extra:
+            # first: build cache entries that an image still refers to are only prunable once that image is gone
+            steps.append(lambda: docker_unused_images(dry, pressure))
         steps.append(lambda: docker_clean(dry))
         if extra:
-            steps.append(lambda: docker_unused_images(dry, pressure))
             steps.append(lambda: docker_orphan_volumes(dry))
     if extra:
         steps.append(lambda: worktree_clean(dry))
