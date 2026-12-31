@@ -273,6 +273,56 @@ def test_docker_dry_run_prunes_nothing():
     assert len(calls) == 1 and all(r.get("dry") for r in removed)
 
 
+def _image_runner(calls, out="Total reclaimed space: 2.5GB"):
+    def runner(cmd, timeout):
+        calls.append(cmd)
+        return (0, "29.8") if cmd[1] == "version" else (0, out)
+    return runner
+
+
+def test_unused_images_older_than_two_weeks_go_and_nothing_else():
+    calls = []
+    removed, errors = dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=[])
+    assert errors == [] and removed[0]["bytes"] == 2_500_000_000
+    assert removed[0]["rule"] == "docker-unused-images-14d"
+    pruned = [c for c in calls if c[1] != "version"]
+    assert pruned == [["docker", "image", "prune", "-a", "-f", "--filter", "until=336h"]]
+
+
+def test_unused_images_use_three_days_while_the_disk_is_under_pressure():
+    calls = []
+    removed, _ = dj.docker_unused_images(False, pressure=True, runner=_image_runner(calls), docker="docker", ps_lines=[])
+    assert removed[0]["rule"] == "docker-unused-images-3d"
+    assert ["docker", "image", "prune", "-a", "-f", "--filter", "until=72h"] in calls
+
+
+def test_unused_images_dry_run_and_engine_down_remove_nothing():
+    calls = []
+    removed, _ = dj.docker_unused_images(True, runner=_image_runner(calls), docker="docker")
+    assert all(r.get("dry") for r in removed) and len(calls) == 1
+    assert dj.docker_unused_images(False, runner=lambda c, t: (124, ""), docker="docker") == ([], [])
+
+
+def test_unused_images_wait_while_a_docker_command_build_or_ci_job_runs():
+    for busy in (["docker build -t app:ci-1 ."], ["/usr/bin/docker compose up -d"],
+                 ["/bin/bash /home/u/.wd-ci/bin/local-ci.sh backend-tests abc --report"],
+                 ["python3 -m pytest tests"]):
+        calls = []
+        assert dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=busy) == ([], [])
+        assert [c for c in calls if c[1] != "version"] == []
+    calls = []
+    quiet = ["/usr/sbin/sshd -D", "python3 scripts/disk_janitor.py run"]
+    removed, _ = dj.docker_unused_images(False, runner=_image_runner(calls), docker="docker", ps_lines=quiet)
+    assert removed and any(c[1] == "image" for c in calls)
+
+
+def test_unused_images_failure_is_reported_not_raised():
+    def runner(cmd, timeout):
+        return (0, "29.8") if cmd[1] == "version" else (1, "")
+    removed, errors = dj.docker_unused_images(False, runner=runner, docker="docker", ps_lines=[])
+    assert removed == [] and "failed" in errors[0]
+
+
 def test_size_helpers():
     assert dj.parse_size("1.5GB") == 1_500_000_000
     assert dj.parse_size("340 MB") == 340_000_000
@@ -819,6 +869,7 @@ def test_local_snapshots_dry_run_thins_nothing():
 def _wire(monkeypatch, calls):
     monkeypatch.setattr(dj, "collect_candidates", lambda now, running=None: [])
     monkeypatch.setattr(dj, "docker_clean", lambda dry: ([], []))
+    monkeypatch.setattr(dj, "docker_unused_images", lambda dry, pressure=False, **k: calls.append("images") or ([], []))
     monkeypatch.setattr(dj, "docker_orphan_volumes", lambda dry, **k: calls.append("volumes") or ([], []))
     monkeypatch.setattr(dj, "worktree_clean", lambda dry, **k: calls.append("worktrees") or ([], []))
     monkeypatch.setattr(dj, "pressure_candidates", lambda **k: calls.append("pressure-caches") or [])
@@ -829,10 +880,10 @@ def test_regular_cleanup_always_runs_volumes_and_worktrees_but_pressure_rules_on
     calls = []
     _wire(monkeypatch, calls)
     dj.clean(False, now=NOW)
-    assert calls == ["volumes", "worktrees"]
+    assert calls == ["images", "volumes", "worktrees"]
     calls.clear()
     dj.clean(False, now=NOW, pressure=True, need_bytes=5 * dj.GB)
-    assert calls == ["pressure-caches", "volumes", "worktrees", "snapshots"]
+    assert calls == ["pressure-caches", "images", "volumes", "worktrees", "snapshots"]
 
 
 def test_the_kill_switch_turns_the_new_rules_off(monkeypatch):

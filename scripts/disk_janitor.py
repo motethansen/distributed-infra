@@ -6,7 +6,7 @@ One script, three jobs, run every 30 minutes by launchd (mac) or a systemd user 
   monitor    How full is the disk? Reports one status to Vantage (up / degraded / critical).
   clean      Deletes a SHORT list of things that regenerate on their own and are provably idle:
              stale /tmp scratch, test-run leftovers, old runner temp files and logs, old pip/npm
-             logs, dangling docker images and old build cache, anonymous docker volumes nothing
+             logs, dangling and old unused docker images, old build cache, anonymous docker volumes nothing
              uses (older than a day), and git worktrees that are clean and fully merged (older
              than 3 days). Only while the disk is under pressure (degraded or critical) it also
              drops the npm, Yarn, Gradle and Xcode DerivedData caches and, on a Mac, thins the
@@ -26,7 +26,7 @@ Usage:
 Settings (environment; nothing secret lives in this file):
   JANITOR_STATE_DIR      default ~/.local/state/disk-janitor (log, report.json, recommendations.md)
   JANITOR_COMPONENT      Vantage component id, default "<hostname>-disk"
-  JANITOR_EXTRA_CLEAN    set to 0 to switch off the volume, worktree and pressure-tier rules
+  JANITOR_EXTRA_CLEAN    set to 0 to switch off the unused-image, volume, worktree and pressure-tier rules
   JANITOR_WARN_PCT / JANITOR_CRIT_PCT          default 85 / 92   (percent used)
   JANITOR_WARN_FREE_GB / JANITOR_CRIT_FREE_GB  default 50 / 20   (GB free)
   VANTAGE_URL, VANTAGE_INGEST_KEY              reporting is skipped if VANTAGE_URL is unset
@@ -220,6 +220,27 @@ def tests_running(ps_lines: Optional[list[str]] = None) -> bool:
         if any("flutter_tools.snapshot" in t for t in toks[:4]) and "test" in toks[1:8]:
             return True
     return False
+
+
+DOCKER_CLIENTS = {"docker", "docker-compose", "buildctl"}
+CI_JOB_NAMES = {"local-ci.sh", "ci-watch.sh", "ci.sh"}
+
+
+def docker_busy(ps_lines: Optional[list[str]] = None) -> bool:
+    """Is a docker command, a build or a CI job running for this user? An image a job has just pulled, tagged
+    or built still carries its old creation date and has no container yet, so the unused-image rule waits."""
+    if ps_lines is None:
+        rc, out = run(["ps", "-U", str(os.getuid()), "-o", "args="], 15)
+        ps_lines = out.splitlines() if rc == 0 else []
+    me = str(os.getpid())
+    for line in ps_lines:
+        toks = line.split()
+        if not toks or me in toks[:1]:
+            continue
+        names = {os.path.basename(t) for t in toks[:4]}
+        if os.path.basename(toks[0]) in DOCKER_CLIENTS or names & CI_JOB_NAMES:
+            return True
+    return tests_running(ps_lines)
 
 
 # --------------------------------------------------------------------------- monitor
@@ -458,7 +479,7 @@ def find_docker() -> Optional[str]:
 
 def docker_clean(dry: bool, runner: Callable = run, docker: Optional[str] = None) -> tuple[list, list]:
     """Dangling images (untagged leftovers) and build cache unused for a week. Never touches a tagged
-    image, a container or a volume. Skips quietly if the engine does not answer."""
+    image, a container or a volume (old unused tagged images are docker_unused_images). Skips quietly if the engine does not answer."""
     docker = docker or find_docker()
     if not docker:
         return [], []
@@ -479,6 +500,38 @@ def docker_clean(dry: bool, runner: Callable = run, docker: Optional[str] = None
         m = re.search(r"Total reclaimed space:\s*(.+)", out)
         removed.append({"rule": rule, "path": " ".join(cmd[1:]), "bytes": parse_size(m.group(1)) if m else 0})
     return removed, errors
+
+
+UNUSED_IMAGE_DAYS = 14
+UNUSED_IMAGE_DAYS_PRESSURE = 3
+
+
+def docker_unused_images(dry: bool, pressure: bool = False, runner: Callable = run,
+                         docker: Optional[str] = None, ps_lines: Optional[list] = None) -> tuple[list, list]:
+    """Tagged images that no container (running or stopped) uses and that were built or published more than
+    14 days ago (3 days while the disk is degraded or critical). Docker's own `image prune -a` does the check, so
+    an image a container refers to is never removed. The age is the image's creation date, which Docker keeps;
+    its pull date is not recorded for pulled images. CI builds (one image per commit) are what fill the disk.
+    A pulled base image that is removed is downloaded again the next time something starts a container from it.
+    Waits while a docker command, a build, a test run or a CI job is active (see docker_busy)."""
+    docker = docker or find_docker()
+    if not docker:
+        return [], []
+    days = UNUSED_IMAGE_DAYS_PRESSURE if pressure else UNUSED_IMAGE_DAYS
+    rule = f"docker-unused-images-{days}d"
+    cmd = [docker, "image", "prune", "-a", "-f", "--filter", f"until={days * 24}h"]
+    rc, out = runner([docker, "version", "--format", "{{.Server.Version}}"], 15)
+    if rc != 0 or not out:
+        return [], []                                   # engine down: docker_clean already says so
+    if dry:
+        return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": 0, "dry": True}], []
+    if docker_busy(ps_lines):
+        return [], []
+    rc, out = runner(cmd, 1800)
+    if rc != 0:
+        return [], [f"{rule} failed (rc={rc})"]
+    m = re.search(r"Total reclaimed space:\s*(.+)", out)
+    return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": parse_size(m.group(1)) if m else 0}], []
 
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -663,6 +716,7 @@ def clean(dry: bool, now: Optional[float] = None, candidates: Optional[list[Cand
     if with_docker:
         steps.append(lambda: docker_clean(dry))
         if extra:
+            steps.append(lambda: docker_unused_images(dry, pressure))
             steps.append(lambda: docker_orphan_volumes(dry))
     if extra:
         steps.append(lambda: worktree_clean(dry))

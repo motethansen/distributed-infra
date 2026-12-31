@@ -3,7 +3,7 @@
 <!--
   launchd agent: disk janitor (scripts/disk_janitor.py) on the mac-mini.
   Every 30 minutes it measures the disk, deletes a short list of idle regenerable files (stale /tmp
-  scratch, old runner logs, dangling docker images, old build cache), reports one status to Vantage,
+  scratch, old runner logs, dangling and old unused docker images, old build cache), reports one status to Vantage,
   and once a day rewrites the "what should I clean up or uninstall" list. It never deletes anything
   on that list. Dry run first:  python3 scripts/disk_janitor.py clean --dry-run
 

@@ -1,4 +1,4 @@
-# Disk janitor (mac-mini and thinkpad-x1)
+# Disk janitor (mac-mini, thinkpad-x1 and pop-os)
 
 `scripts/disk_janitor.py` keeps the two worker machines ready for builds. One script, stdlib only
 (runs on the mac-mini's system Python 3.9 and on the thinkpad), three jobs:
@@ -20,7 +20,8 @@ Only things that rebuild themselves and have not been touched for a while:
 - GitHub runner `_diag` logs older than 14 days and `_work/_temp` older than 3 days. Never the checked-out work directories.
 - pip cache files older than 30 days, npm `_logs` older than 14 days, macOS `DiagnosticReports` older than 30 days.
 - Linux Trash items trashed more than 30 days ago (by the `.trashinfo` deletion date). The macOS Trash is never emptied automatically.
-- Docker: dangling images and build cache unused for 7 days. Never tagged images or containers.
+- Docker: dangling images and build cache unused for 7 days. Never containers.
+- Docker images that no container, running or stopped, refers to and that were created more than 14 days ago (3 days while the disk is degraded or critical), through `docker image prune -a`, so Docker itself refuses anything in use. CI builds leave one image per commit; on 2026-12-31 the pop-os held 58 of them, 107 GB, none in use. The age is the creation date (pulled images carry no pull date), so an old base image such as `postgres:17` is downloaded again when the next test starts a container from it. It waits while a docker command, a build, a test run or a CI job (`local-ci.sh`, `ci-watch.sh`) is running, so an image a job has just pulled or tagged is not removed before its container starts. `JANITOR_EXTRA_CLEAN=0` switches it off.
 - Docker volumes: anonymous ones only (64-character hex names) that no container, running or stopped, refers to and
   that are more than a day old. Test runs leave one behind per throwaway Postgres; on 2026-11-24 the thinkpad held
   2,351 of them, 220 GB. Named volumes (`winedragons_redis_data`, `cheersfriends_*`, rqlite, WAHA) are never touched,
