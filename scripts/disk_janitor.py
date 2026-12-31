@@ -6,7 +6,7 @@ One script, three jobs, run every 30 minutes by launchd (mac) or a systemd user 
   monitor    How full is the disk? Reports one status to Vantage (up / degraded / critical).
   clean      Deletes a SHORT list of things that regenerate on their own and are provably idle:
              stale /tmp scratch, test-run leftovers, old runner temp files and logs, old pip/npm
-             logs, dangling docker images and old build cache, anonymous docker volumes nothing
+             logs, dangling and old unused docker images, old build cache, anonymous docker volumes nothing
              uses (older than a day), and git worktrees that are clean and fully merged (older
              than 3 days). Only while the disk is under pressure (degraded or critical) it also
              drops the npm, Yarn, Gradle and Xcode DerivedData caches and, on a Mac, thins the
@@ -481,6 +481,35 @@ def docker_clean(dry: bool, runner: Callable = run, docker: Optional[str] = None
     return removed, errors
 
 
+UNUSED_IMAGE_DAYS = 14
+UNUSED_IMAGE_DAYS_PRESSURE = 3
+
+
+def docker_unused_images(dry: bool, pressure: bool = False, runner: Callable = run,
+                         docker: Optional[str] = None) -> tuple[list, list]:
+    """Tagged images that no container (running or stopped) uses and that were built or published more than
+    14 days ago (3 days while the disk is degraded or critical). Docker's own `image prune -a` does the check, so
+    an image a container refers to is never removed. The age is the image's creation date, which Docker keeps;
+    its pull date is not recorded for pulled images. CI builds (one image per commit) are what fill the disk.
+    A pulled base image that is removed is downloaded again the next time something starts a container from it."""
+    docker = docker or find_docker()
+    if not docker:
+        return [], []
+    days = UNUSED_IMAGE_DAYS_PRESSURE if pressure else UNUSED_IMAGE_DAYS
+    rule = f"docker-unused-images-{days}d"
+    cmd = [docker, "image", "prune", "-a", "-f", "--filter", f"until={days * 24}h"]
+    rc, out = runner([docker, "version", "--format", "{{.Server.Version}}"], 15)
+    if rc != 0 or not out:
+        return [], []                                   # engine down: docker_clean already says so
+    if dry:
+        return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": 0, "dry": True}], []
+    rc, out = runner(cmd, 600)
+    if rc != 0:
+        return [], [f"{rule} failed (rc={rc})"]
+    m = re.search(r"Total reclaimed space:\s*(.+)", out)
+    return [{"rule": rule, "path": " ".join(cmd[1:]), "bytes": parse_size(m.group(1)) if m else 0}], []
+
+
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ORPHAN_VOLUME_MIN_AGE_S = DAY
 WORKTREE_MIN_AGE_DAYS = 3
@@ -663,6 +692,7 @@ def clean(dry: bool, now: Optional[float] = None, candidates: Optional[list[Cand
     if with_docker:
         steps.append(lambda: docker_clean(dry))
         if extra:
+            steps.append(lambda: docker_unused_images(dry, pressure))
             steps.append(lambda: docker_orphan_volumes(dry))
     if extra:
         steps.append(lambda: worktree_clean(dry))
