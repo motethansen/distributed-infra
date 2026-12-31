@@ -40,15 +40,20 @@ from Tailscale itself (`tailscale status`), with worker-poll recency as a separa
 | **mac-mini** | `<mac-mini-ip>` | orchestrator + worker + **rqlite voter** + WhatsApp bridge + WAHA + Vantage monitor | launchd |
 | **thinkpad-x1** | `<thinkpad-ip>` | orchestrator + worker + **rqlite voter** | systemd `--user` (lingering) |
 | **cloud Docker host** (a small droplet) | `<droplet-ip>` | **rqlite voter** only, in Docker | Docker `--restart unless-stopped` |
-| **macbook-pro** | `<macbook-ip>` | owner's own machine: dev checkout, `dis-agent` / `da` CLIs. **Never a worker.** | none |
+| **macbook-pro** | `<macbook-ip>` | owner's own machine: dev checkout, `dis-agent` / `da` CLIs. An **optional worker**: it takes work only while it is awake and online. Never relied on. | launchd |
 
 - **mac-mini** is the always-on primary (orchestrator, WhatsApp bridge, Vantage, one voter).
 - **thinkpad-x1** is the always-on secondary (second orchestrator, one voter).
 - The **cloud Docker host** is the third Raft vote. It has no compute role, and rqlite listens
   **only on its Tailscale address**, never on a public interface. It keeps the queue writable
   when the home internet or router is down, because mac-mini and thinkpad are still 2 of 3.
-- **macbook-pro** submits work and reviews it. It is not an rqlite node and runs no worker, so a
-  sleeping laptop never stalls the fleet.
+- **macbook-pro** submits work and reviews it. It is not an rqlite node. It also runs an **optional
+  worker** (agent, script, test and lint tasks; no Flutter or build tasks) that takes work only while
+  the laptop is awake and online. mac-mini and thinkpad stay the always-on workers, and nothing may
+  depend on the MacBook. Tasks prefer mac-mini by default, so the MacBook mostly takes overflow, or
+  tasks pinned to it. A task claimed by a laptop that then sleeps is only reclaimed after the stale
+  limit (6 hours), so switch the worker off before closing the lid: a local on/off command stops it
+  and keeps it off across logins until it is switched on again.
 
 The earlier design used a Synology NAS as the third voter. The NAS was decommissioned
 on 2026-11-01 and replaced by the cloud Docker host; nothing in the running system refers to it.
@@ -214,7 +219,7 @@ login is a recurring failure mode (on macOS the CLI keeps its login in the Keych
 | **thinkpad down** | ✅ yes (mac-mini + cloud host) | mac-mini orchestrator + workers keep running; Android-pinned tasks wait |
 | **cloud host down** | ✅ yes (mac-mini + thinkpad) | none: it is voter-only. Losing it AND the home internet together is the case to watch |
 | **home internet down** | ✅ yes (mac-mini + thinkpad are still 2 of 3) | cloud-hosted services keep running; agents that need their provider's API stall |
-| **macbook sleeps** | ✅ yes | it just stops polling |
+| **macbook sleeps or goes offline** | ✅ yes | it stops polling and the fleet carries on; a task it had already claimed waits for the stale limit (6 hours) before it is reclaimed, so switch the worker off first |
 | **any 2 voters down** | ❌ no quorum → read-only | fleet stalls (3-node tolerates 1, not 2) |
 | **network partition** | majority side writable; minority read-only | Raft prevents split-brain |
 
