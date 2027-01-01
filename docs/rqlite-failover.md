@@ -5,8 +5,10 @@ topology is in [ARCHITECTURE.md](ARCHITECTURE.md) (§3 and §12).
 
 > **What changed since this was written.** The witness described below was a Synology NAS. That NAS
 > was decommissioned on 2026-11-01 and the third voter is now a small cloud Docker host on the tailnet,
-> with rqlite published only on its Tailscale address. Voters today: **mac-mini + thinkpad + cloud host**.
-> The macbook is not an rqlite node and not a worker. Read "Synology" below as "the third voter".
+> with rqlite published only on its Tailscale address. Voters today: **mac-mini + pop-os + cloud host**.
+> The thinkpad was a voter until 2027-01-01. It is a work laptop that may be switched off, so it became
+> a non-voting replica and pop-os took its vote. Read "thinkpad" in the voter boxes below as "pop-os"
+> and "Synology" as "the third voter". The macbook is not an rqlite node.
 
 One-line: make the task queue survive any single machine by moving it from a
 single-node SQLite file on mac-mini to a **3-node rqlite (Raft-backed SQLite)

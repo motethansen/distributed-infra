@@ -2,6 +2,10 @@
 # Copy to ~/.config/systemd/user/rqlite-node.service and replace the placeholders:
 #   <THIS_TAILSCALE_IP>   this machine's `tailscale ip -4`
 #   <PEER_TAILSCALE_IP>   a Tailscale IP of a node that is already in the cluster
+# A machine that may be switched off (a laptop) should be a NON-VOTER: add `-raft-non-voter` after
+# `-node-id` below, and change the Description. It keeps a full copy for its own orchestrator but
+# never counts toward quorum. Changing an existing node's role needs `DELETE /remove` first:
+# see the queue cluster operations in docs/ARCHITECTURE.md.
 # The first node of a brand-new cluster starts WITHOUT -join (and with -bootstrap-expect 1);
 # every later node joins an existing one. See docs/rqlite-failover.md.
 #
