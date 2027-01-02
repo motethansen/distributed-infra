@@ -15,16 +15,16 @@ A distributed AI agent stack: highly available task queue, worker fleet, Scrum d
           you ── da / dis-agent CLIs, WhatsApp, MCP (Claude Code, Codex, ...)
                           │  HTTP + x-secret-key, over Tailscale
           ┌───────────────┴────────────────┐
-   orchestrator (mac-mini)        orchestrator (thinkpad)      active-active, stateless
+   orchestrator (mac-mini)        orchestrator (pop-os)        active-active, stateless
           └───────────────┬────────────────┘
-                 rqlite queue: 3 Raft voters (mac-mini, thinkpad, cloud Docker host)
+                 rqlite queue: 3 Raft voters (mac-mini, pop-os, cloud Docker host)
                           │  workers pull the tasks they can run
           ┌───────────────┴────────────────┐
-   worker (mac-mini)               worker (thinkpad)           poller → handler → agent CLI
+   worker (mac-mini)               worker (pop-os)             poller → handler → agent CLI
 ```
 
 - **Queue:** a Raft-backed SQLite cluster, so any one node can fail. A single SQLite file works too, for one machine.
-- **Orchestrator:** FastAPI on :8000, run on two always-on machines; workers and clients fail over between them.
+- **Orchestrator:** FastAPI on :8000, run on every machine that can host one (two always-on machines plus an optional laptop); workers and clients fail over between them.
 - **Workers:** FastAPI on :8001. Each claims only the task types in its `MACHINE_CAPABILITIES`, runs a handler, and reports `done`, `failed` or `needs_human`.
 - **Agents:** Claude, Codex, Antigravity and DeepSeek run through their CLIs/APIs, with automatic failover when one hits a usage limit.
 - **Network:** every machine joins one [Tailscale](https://tailscale.com) tailnet. No port-forwarding, no public ports.
@@ -39,7 +39,8 @@ Full description: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Run it yourself:
 | Machine | Role | Highlights |
 |---|---|---|
 | Mac Mini (macOS) | Orchestrator, worker, rqlite voter | Always on. iOS/Xcode, Flutter, WhatsApp bridge, Docker |
-| ThinkPad (Ubuntu) | Orchestrator, worker, rqlite voter | Always on. Android, Python/Node backends, Docker |
+| Desktop (Ubuntu) | Orchestrator, worker, rqlite voter | Always on. Flutter, Android, Python/Node backends, Docker |
+| ThinkPad (Ubuntu) | Orchestrator, worker, rqlite non-voting replica | A work laptop that may be switched off. Android, Python/Node backends, Docker |
 | Small cloud Docker host | rqlite voter only | The third vote; reachable only on the tailnet |
 | Your laptop | Control (no worker) | `da` and `dis-agent`, development checkout |
 

@@ -1,6 +1,6 @@
 # distributed-infra — Architecture
 
-**As of 2026-11-06.** The current, running architecture of the fleet. This is the "how it
+**As of 2027-01-01.** The current, running architecture of the fleet. This is the "how it
 actually works now" reference; design rationale lives in [rqlite-failover.md](rqlite-failover.md),
 the track history in [ROADMAP.md](ROADMAP.md), who may use which agent in
 [AGENT_ROSTER_AND_ACCESS.md](AGENT_ROSTER_AND_ACCESS.md), and how to run it yourself in
@@ -19,10 +19,10 @@ producers create tasks, workers pull the ones they can run, CLI agents do the
 reasoning, results write back to the same task row. Control flows one direction —
 **human → queue → worker → agent** — with no agent-to-agent hierarchy.
 
-The queue is **highly available**: its state lives in a 3-node Raft cluster (two home
+The queue is **highly available**: its state lives in a Raft cluster of 3 voters (two always-on home
 machines and one cloud Docker host, all on the tailnet) and the orchestrator API runs
-active-active, so **the fleet survives any single node failing, including the home internet
-connection going down** (demonstrated live).
+active-active, so **the fleet survives any single voter failing, including the home internet
+connection going down** (demonstrated live). Laptops are never voters, so they can be switched off.
 
 Stack: FastAPI · httpx · Pydantic · **rqlite** (Raft-backed SQLite) · subscription-CLI agents.
 
@@ -38,19 +38,23 @@ from Tailscale itself (`tailscale status`), with worker-poll recency as a separa
 | Machine | Tailscale IP | Role in the system | Supervision |
 |---|---|---|---|
 | **mac-mini** | `<mac-mini-ip>` | orchestrator + worker + **rqlite voter** + WhatsApp bridge + WAHA + Vantage monitor | launchd |
-| **thinkpad-x1** | `<thinkpad-ip>` | orchestrator + worker + **rqlite voter** | systemd `--user` (lingering) |
+| **pop-os** | `<pop-os-ip>` | orchestrator + worker + **rqlite voter** (a desktop, always on) | systemd `--user` (lingering) |
+| **thinkpad-x1** | `<thinkpad-ip>` | orchestrator + worker + rqlite **non-voting replica**. A work laptop that may be switched off. | systemd `--user` (lingering) |
 | **cloud Docker host** (a small droplet) | `<droplet-ip>` | **rqlite voter** only, in Docker | Docker `--restart unless-stopped` |
 | **macbook-pro** | `<macbook-ip>` | owner's own machine: dev checkout, `dis-agent` / `da` CLIs. An **optional worker**: it takes work only while it is awake and online. Never relied on. | launchd |
 
 - **mac-mini** is the always-on primary (orchestrator, WhatsApp bridge, Vantage, one voter).
-- **thinkpad-x1** is the always-on secondary (second orchestrator, one voter).
+- **pop-os** is the always-on secondary (second orchestrator, one voter).
+- **thinkpad-x1** is a work laptop, used together with the MacBook. It runs an orchestrator, a worker and a
+  non-voting replica, but the fleet never depends on it, and it can be switched off at any time. Its orchestrator
+  and worker simply drop out of the failover lists. It was a voter until 2027-01-01.
 - The **cloud Docker host** is the third Raft vote. It has no compute role, and rqlite listens
   **only on its Tailscale address**, never on a public interface. It keeps the queue writable
-  when the home internet or router is down, because mac-mini and thinkpad are still 2 of 3.
+  when the home internet or router is down, because mac-mini and pop-os are still 2 of 3.
 - **macbook-pro** submits work and reviews it. It is not an rqlite node. It also runs an **optional
   worker** (agent, script, test and lint tasks; no Flutter or build tasks) that takes work only while
-  the laptop is awake and online. mac-mini and thinkpad stay the always-on workers, and nothing may
-  depend on the MacBook. Tasks prefer mac-mini by default, so the MacBook mostly takes overflow, or
+  the laptop is awake and online. mac-mini and pop-os are the always-on workers, and nothing may
+  depend on the MacBook or the thinkpad. Tasks prefer mac-mini by default, so the MacBook mostly takes overflow, or
   tasks pinned to it. A task claimed by a laptop that then sleeps is only reclaimed after the stale
   limit (6 hours), so switch the worker off before closing the lid: a local on/off command stops it
   and keeps it off across logins until it is switched on again.
@@ -58,7 +62,7 @@ from Tailscale itself (`tailscale status`), with worker-poll recency as a separa
 The earlier design used a Synology NAS as the third voter. The NAS was decommissioned
 on 2026-11-01 and replaced by the cloud Docker host; nothing in the running system refers to it.
 
-Two kinds of checkout: development happens on the owner's laptop; mac-mini and thinkpad run the
+Two kinds of checkout: development happens on the owner's laptop; mac-mini, pop-os and thinkpad run the
 live services from `~/Projects/distributed-infra` and deploy with `git pull --ff-only` followed by
 a service restart. Story work for the Scrum desk is built in a **separate** clone
 (`~/Projects/distributed-infra-stories`), so an unreviewed branch is never loaded by a restart.
@@ -67,15 +71,18 @@ a service restart. Story work for the Scrum desk is built in a **separate** clon
 
 ## 3 — The HA queue (rqlite cluster)
 
-The queue is a **3-node rqlite Raft cluster** (v10.2.7). Each node serves HTTP on **:4001** and runs
-Raft on **:4002**, advertising its tailnet address. Writes route to the elected leader (any node
-forwards); a write is durable on a **quorum (2 of 3)** before it acks. Any one node can be down.
+The queue is an **rqlite Raft cluster** (v10.2.7) with **3 voters** and any number of non-voting replicas. Each
+node serves HTTP on **:4001** and runs Raft on **:4002**, advertising its tailnet address. Writes route to the
+elected leader (any node forwards); a write is durable on a **quorum (2 of 3 voters)** before it acks. Any one
+voter can be down. A non-voting replica holds a full copy and gives its orchestrator a local node, but it
+never counts toward quorum, so it can go away freely.
 
-| Node | How it runs | Data |
-|---|---|---|
-| mac-mini | Docker `rqlite/rqlite`, ports published **only on its Tailscale address** (`-p <tailscale-ip>:4001:4001 -p <tailscale-ip>:4002:4002`), restart `unless-stopped` | named volume |
-| thinkpad | native Linux binary `~/rqlite/rqlited`, systemd user unit `rqlite-node.service` ([template](../scripts/rqlite-node.service.example)) | `~/rqlite-data` |
-| cloud Docker host | Docker `rqlite/rqlite`, ports published **only on its Tailscale address** | named volume |
+| Node | Role | How it runs | Data |
+|---|---|---|---|
+| mac-mini | voter | Docker `rqlite/rqlite`, ports published **only on its Tailscale address** (`-p <tailscale-ip>:4001:4001 -p <tailscale-ip>:4002:4002`), restart `unless-stopped` | named volume |
+| pop-os | voter | native Linux binary `~/rqlite/rqlited`, systemd user unit `rqlite-node.service` ([template](../scripts/rqlite-node.service.example)) | `~/rqlite-data` |
+| cloud Docker host | voter | Docker `rqlite/rqlite`, ports published **only on its Tailscale address** | named volume |
+| thinkpad | non-voter | same native binary and unit as pop-os, with `-raft-non-voter` added | `~/rqlite-data` |
 
 Nodes join over the **Raft** port (`-join <peer-ip>:4002`; rqlite v10 rejects the HTTP port and
 the `http://` scheme). The schema is one `tasks` table plus the Scrum tables; the orchestrator creates
@@ -84,18 +91,21 @@ them at startup (`ensure_schema`). Design notes and the history of this choice: 
 **Validated:** cross-node replication; a chaos drill (250 tasks, 8 concurrent claimers, leader hard-killed
 3 times under load: 0 double-claims, 0 losses, always back to 3/3); leader election in about 4 s.
 
-**Check it:** `curl -s "http://<mac-mini-ip>:4001/nodes?nonvoters&timeout=3s"` should list 3 voters, all
-reachable. The `timeout=3s` matters: without it `/nodes` waits on any unreachable member.
+**Check it:** `curl -s "http://<mac-mini-ip>:4001/nodes?nonvoters&timeout=3s"` should list 3 voters plus the
+thinkpad as a non-voter, all reachable (the thinkpad shows as unreachable while it is switched off, which
+is fine). The `timeout=3s` matters: without it `/nodes` waits on any unreachable member.
 
 ## 4 — Orchestrator (active-active)
 
-Two orchestrator instances front the same rqlite queue. Each is stateless given the
-cluster, so both serve identical results.
+Three orchestrator instances front the same rqlite queue. Each is stateless given the
+cluster, so all serve identical results.
 
 - **mac-mini** — launchd `com.techstartups.orchestrator`, port 8000.
-- **thinkpad** — systemd `--user` `orchestrator.service`, port 8000.
-- Both: `QUEUE_BACKEND=rqlite`, `RQLITE_URL=http://<THIS_TAILSCALE_IP>:4001` (each talks to its
-  local rqlite node; followers forward writes to the leader).
+- **pop-os** — systemd `--user` `orchestrator.service`, port 8000.
+- **thinkpad** — systemd `--user` `orchestrator.service`, port 8000. Optional: the laptop may be off.
+- All: `QUEUE_BACKEND=rqlite`, `RQLITE_URL=http://<THIS_TAILSCALE_IP>:4001` (each talks to its
+  local rqlite node; followers forward writes to the leader). A node that is a non-voter works the same
+  way for its orchestrator.
 
 Backend selection is one line in `orchestrator/main.py`:
 `QUEUE_BACKEND=rqlite` → `import db_rqlite as db` (else the aiosqlite `db`). The rqlite
@@ -114,7 +124,7 @@ API (`/db/execute`, `/db/query`, `/db/request`).
  ┌───────────┐   POST    ┌────────────────┐  db_rqlite ┌──────────────┐  claim ┌─────────┐  dispatch ┌──────────┐
  │ WhatsApp  │──/tasks──▶│  mac-mini :8000│──HTTP────▶│  rqlite :4001 │◀──────│ workers │──────────▶│ claude / │
  │ bridge    │           │       ⇅        │  execute  │  (leader gets │  pull  │ (poller)│           │ codex /  │
- │ da CLI    │──────────▶│ thinkpad :8000 │  query    │   the write)  │───────▶│  ×3     │           │ agy / …  │
+ │ da CLI    │──────────▶│ pop-os :8000   │  query    │   the write)  │───────▶│  ×3     │           │ agy / …  │
  │ schedulers│  (either) │  ACTIVE-ACTIVE │  request  │  ● ● ●  2/3    │        └────┬────┘           └──────────┘
  └───────────┘           └────────────────┘           │  quorum       │             │ complete/fail/needs_human
                                                        └──────────────┘             ▼  → back to the task row
@@ -157,14 +167,16 @@ claims by capability, with a concurrency cap (overflow to peers).
 **Multi-orchestrator failover (#20 Phase 3):** the poller takes `ORCHESTRATOR_URLS`
 (comma-separated), uses the last-known-good endpoint, and fails over to the next on any
 connection error — so a worker keeps claiming/reporting even if one orchestrator is
-down. Set to `http://<mac-mini-ip>:8000,http://<thinkpad-ip>:8000` on the thinkpad +
-macbook workers. Demonstrated live: mac-mini orchestrator stopped → thinkpad worker
-kept processing via thinkpad's orchestrator.
+down. Set to `http://<pop-os-ip>:8000,http://<thinkpad-ip>:8000,http://<mac-mini-ip>:8000` on the
+pop-os and thinkpad workers.
+A switched-off machine in the list is just skipped. Demonstrated live: mac-mini orchestrator stopped →
+thinkpad worker kept processing via thinkpad's orchestrator.
 
 | Worker | Supervision | Endpoints |
 |---|---|---|
 | mac-mini | launchd `com.techstartups.worker` | single (dies with mac-mini anyway) |
-| thinkpad | systemd `--user` `infra-worker.service` | mac-mini, thinkpad (failover) |
+| pop-os | systemd `--user` `infra-worker.service` | pop-os, thinkpad, mac-mini (failover) |
+| thinkpad | systemd `--user` `infra-worker.service` | pop-os, thinkpad, mac-mini (failover) |
 | macbook | launchd `com.techstartups.worker` | mac-mini, thinkpad (failover) |
 
 ---
@@ -215,12 +227,13 @@ login is a recurring failure mode (on macOS the CLI keeps its login in the Keych
 
 | Event | Queue writable? | Fleet impact |
 |---|---|---|
-| **mac-mini down** | ✅ yes (thinkpad + cloud host = quorum) | thinkpad orchestrator + thinkpad worker keep running (failover); WhatsApp down (bridge is on mac-mini); mac-mini-pinned tasks wait |
-| **thinkpad down** | ✅ yes (mac-mini + cloud host) | mac-mini orchestrator + workers keep running; Android-pinned tasks wait |
-| **cloud host down** | ✅ yes (mac-mini + thinkpad) | none: it is voter-only. Losing it AND the home internet together is the case to watch |
-| **home internet down** | ✅ yes (mac-mini + thinkpad are still 2 of 3) | cloud-hosted services keep running; agents that need their provider's API stall |
+| **mac-mini down** | ✅ yes (pop-os + cloud host = quorum) | pop-os orchestrator + worker keep running (failover); WhatsApp down (bridge is on mac-mini); mac-mini-pinned tasks wait |
+| **pop-os down** | ✅ yes (mac-mini + cloud host) | mac-mini orchestrator + worker keep running; tasks pinned to pop-os wait |
+| **thinkpad switched off** | ✅ yes (it is not a voter) | none: its orchestrator and worker drop out of the failover lists. Tasks pinned to it (Android builds) wait |
+| **cloud host down** | ✅ yes (mac-mini + pop-os) | none: it is voter-only. Losing it AND the home internet together is the case to watch |
+| **home internet down** | ✅ yes (mac-mini + pop-os are still 2 of 3) | cloud-hosted services keep running; agents that need their provider's API stall |
 | **macbook sleeps or goes offline** | ✅ yes | it stops polling and the fleet carries on; a task it had already claimed waits for the stale limit (6 hours) before it is reclaimed, so switch the worker off first |
-| **any 2 voters down** | ❌ no quorum → read-only | fleet stalls (3-node tolerates 1, not 2) |
+| **any 2 voters down** | ❌ no quorum → read-only | fleet stalls (3 voters tolerate 1, not 2) |
 | **network partition** | majority side writable; minority read-only | Raft prevents split-brain |
 
 ---
@@ -250,7 +263,7 @@ pre-cutover `queue.db` snapshot is kept for cold rollback.
 
 ## 12 — What's HA, and what isn't
 
-**HA now:** queue data (3-node Raft, survives 1 loss) · orchestrator API (active-active) ·
+**HA now:** queue data (3 Raft voters, survives 1 loss) · orchestrator API (active-active) ·
 worker task loop (endpoint failover). The SPOF that started #20 — *primary down = fleet
 dead + data lost* — is closed and demonstrated closed.
 
@@ -264,12 +277,22 @@ failover already covers it.
 All three voters are addressed by **Tailscale IP** (LAN addresses drift; `/machines` shows each machine's
 current LAN IPs and whether Tailscale reaches it directly or through a relay).
 
-- **Version:** all nodes run the same rqlite version. v10.2.7 has **no promote/demote command**: to change a
-  node between voter and non-voter, `DELETE /remove` it, then restart it with/without `-raft-non-voter` and
-  `-join <other-node>:4002` (it re-syncs from a snapshot in about a second).
+- **Version:** all nodes run the same rqlite version. v10.2.7 has **no promote/demote command**, and simply
+  restarting a node with the flag changed does nothing (it keeps the role saved in its Raft state). To change
+  a node between voter and non-voter: stop it, `DELETE /remove` it **on the leader**, then start it again
+  with or without `-raft-non-voter` and `-join <other-node>:4002`, **keeping its existing data directory** so it
+  catches up from its own log. Change one node at a time and promote the new voter before demoting the old
+  one, so there are never fewer than 3 voters. Afterwards run `PRAGMA quick_check` on every node
+  (`/db/query?level=none&q=PRAGMA%20quick_check`); each should answer `ok`.
+- **Do not wipe a node's data directory to resync it.** On pop-os, twice, a node started from an empty
+  directory restored from the leader's snapshot and its local `db.sqlite` came up `database disk image is
+  malformed` (reads that go to the leader still worked, so it is easy to miss; `/health` on that node's
+  orchestrator showed `degraded`). The cause was not found. A node that rejoined with its existing data
+  directory was fine.
 - **Changing a node's advertised address:** restart it with the new `-raft-adv-addr` and `-join` while a
   quorum is running.
-- **Before any membership change:** `curl <THIS_TAILSCALE_IP>:4001/db/backup -o ~/Backups/rqlite-queue-<date>.sqlite`.
+- **Before any membership change:** `curl <LEADER_TAILSCALE_IP>:4001/db/backup -o ~/Backups/rqlite-queue-<date>.sqlite`.
+  Ask the **leader**: a follower answers `500`, and the file it leaves is a 26-byte error message, not a backup.
 - **Never** publish 4001/4002 on a public interface: rqlite here has no authentication. Reach it over Tailscale only.
 - Leadership sits wherever the last election put it (it may be the cloud host); it does not matter for
   correctness. `.stepdown <node>` in the rqlite CLI asks for a move but did not take effect in testing, so do
