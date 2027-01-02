@@ -1,6 +1,6 @@
 # distributed-infra — Architecture
 
-**As of 2027-01-01.** The current, running architecture of the fleet. This is the "how it
+**As of 2027-01-02.** The current, running architecture of the fleet. This is the "how it
 actually works now" reference; design rationale lives in [rqlite-failover.md](rqlite-failover.md),
 the track history in [ROADMAP.md](ROADMAP.md), who may use which agent in
 [AGENT_ROSTER_AND_ACCESS.md](AGENT_ROSTER_AND_ACCESS.md), and how to run it yourself in
@@ -228,8 +228,8 @@ login is a recurring failure mode (on macOS the CLI keeps its login in the Keych
 | Event | Queue writable? | Fleet impact |
 |---|---|---|
 | **mac-mini down** | ✅ yes (pop-os + cloud host = quorum) | pop-os orchestrator + worker keep running (failover); WhatsApp down (bridge is on mac-mini); mac-mini-pinned tasks wait |
-| **pop-os down** | ✅ yes (mac-mini + cloud host) | mac-mini orchestrator + worker keep running; tasks pinned to pop-os wait |
-| **thinkpad switched off** | ✅ yes (it is not a voter) | none: its orchestrator and worker drop out of the failover lists. Tasks pinned to it (Android builds) wait |
+| **pop-os down** | ✅ yes (mac-mini + cloud host) | mac-mini orchestrator + worker keep running; tasks pinned to pop-os wait. **Linux CI stops too**: pop-os hosts the Linux runners (section 14), and a reboot shows them offline for a minute or two |
+| **thinkpad switched off** | ✅ yes (it is not a voter) | none: its orchestrator and worker drop out of the failover lists. Tasks pinned to it (Android builds) wait. CI is unaffected: it hosts no runners and no CI cron jobs (section 14) |
 | **cloud host down** | ✅ yes (mac-mini + pop-os) | none: it is voter-only. Losing it AND the home internet together is the case to watch |
 | **home internet down** | ✅ yes (mac-mini + pop-os are still 2 of 3) | cloud-hosted services keep running; agents that need their provider's API stall |
 | **macbook sleeps or goes offline** | ✅ yes | it stops polling and the fleet carries on; a task it had already claimed waits for the stale limit (6 hours) before it is reclaimed, so switch the worker off first |
@@ -326,3 +326,45 @@ Raw agent output (`*.textout.json`) is not recorded.
 
 The **Vantage** monitor (a separate service) shows the board and each component's health. Every component
 reports status, availability and errors to Vantage with the drop-in reporter in `clients/fleet-mcp/vantage_reporter.py`.
+
+---
+
+## 14 — CI hosting
+
+Tests for the product repositories and for this one run on the fleet's own machines, not on GitHub's. There are three
+mechanisms. **pop-os is the primary CI host for all of them**; the thinkpad hosts none of the first two, so it can be
+switched off without losing CI (checked on 2027-01-02 by stopping its services and by rebooting pop-os).
+
+| Mechanism | Where it runs | What it does |
+|---|---|---|
+| GitHub self-hosted runners | pop-os (six runner services for four repositories, three of them for the busiest); mac-mini (macOS-only jobs and overflow) | Take the jobs of repositories whose workflows use `runs-on: [self-hosted, ...]`. |
+| Cron CI (`ci-watch.sh`, every 3 minutes) | pop-os, four cron lines | Repositories that are not on GitHub Actions: a watcher runs the stages against each new commit and reports a status. |
+| `ci-watch.timer` (`scripts/ci_watch.py`) | pop-os and thinkpad (systemd `--user`), mac-mini (launchd, as a fallback) | Tests and secret scan of this repository's pull requests. See [local-ci.md](local-ci.md). |
+
+**Runner labels.** A runner carries `self-hosted`, `Linux`, `X64` plus what a workflow asks for: `fleet` (any machine in
+the pool may take the job), `flutter`, and a per-machine label (`popos`) that a workflow can use to pin a job. Labels
+are changed with the GitHub API (`POST` / `DELETE` on a runner's `labels`), so moving a repository's CI between
+machines is a label change, not a workflow change. Add `fleet` only after the repository's own jobs have passed there.
+
+**What a clean Linux runner needs that a long-lived one hid**
+
+- **A pinned locale.** The pop-os login locale is `en_SG`, which formats Singapore dollars as `$12.50` where `en_US`
+  gives `SGD 12.50`; two web tests failed deterministically on it. Each runner's `.env` sets `LANG=en_US.UTF-8`,
+  matching the machines that ran CI before. A test that depends on the locale should pin it itself as well.
+- **Pinned Python packages.** A new runner installs the newest releases, which made an OpenAPI snapshot test fail.
+  A constraints file (`pip install -c`) keeps every runner on the same versions.
+- **Toolchains from the runner's environment** (`~/.config/fleet-path.env`: dart, flutter, node, wrangler), plus Docker
+  for jobs that start a `postgres:16` service container.
+
+**Operating a runner**
+
+- The units use `KillMode=process`, so `systemctl --user restart` leaves the old listener running and the new one
+  logs *A session for this runner already exists*. To restart one: check that no `Runner.Worker` process belongs to it,
+  `stop` the unit, `TERM` the remaining `Runner.Listener` of that directory, then `start`. Never do this while it is busy.
+- After a reboot a runner can show **offline** for a minute or two, for the same reason: GitHub still holds the old
+  session. It reconnects by itself.
+- Changes to a runner's `.env` only apply after such a restart.
+
+**Single points of failure.** With the thinkpad's runners gone, the Linux jobs of every repository have one host. If
+pop-os is down they wait (mac-mini's runners only take jobs that fit them), and a pull request simply stays pending. To
+add capacity, register another runner on a different machine with the same labels.
