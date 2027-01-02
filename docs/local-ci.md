@@ -20,8 +20,13 @@ that ran it, under `~/.cache/distributed-infra-ci/logs/`; the public status name
 
 | Machine | Unit |
 |---|---|
-| the one that normally runs CI (Linux) | `scripts/ci-watch.service.example` and `ci-watch.timer.example` |
-| a second one (macOS), used when the first has not started within 15 minutes | `scripts/com.techstartups.ci-watch.plist.example` |
+| pop-os (Linux), the normal CI host | `scripts/ci-watch.service.example` and `ci-watch.timer.example` |
+| the thinkpad (Linux), when it is on | the same unit. It is a work laptop that may be off, so nothing may depend on it |
+| mac-mini (macOS), used when the others have not started within 15 minutes | `scripts/com.techstartups.ci-watch.plist.example` |
+
+The two Linux machines run the watcher without a delay, so whichever starts first posts the `pending` status and the
+other skips that commit. Only the macOS one passes `--fallback-after`. Where the fleet's other CI runs (GitHub
+self-hosted runners, cron CI) and how to operate a runner is in [ARCHITECTURE.md](ARCHITECTURE.md), section 14.
 
 ## What is run automatically, and what is not
 
